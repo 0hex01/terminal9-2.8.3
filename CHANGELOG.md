@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.8.1
+
+- Add `9ram` to restart the current window in a volatile bubblewrap session.
+  The host filesystem is read-only and the user's home/config/cache live on
+  tmpfs. Exiting the RAM window opens a regular Terminal9 window again.
+- Verify systemd's socket-activated broker correctly from RAM mode's rootless
+  user namespace, where host-root credentials are presented as overflow IDs.
+- Start RAM panes directly in non-persistent Bash history mode, without trying
+  to invoke sudo for history authentication.
+- Preserve safe custom `PATH` directories read-only in RAM sessions.
+- Default regular RAM panes to network on, without destination approval prompts.
+- Give regular RAM panes namespace-root privileges and private writable layers
+  for normal APT/dpkg installs. Package databases, downloads, installed programs,
+  and maintainer-script writes are disposable; host files remain read-only.
+  Require bubblewrap 0.12 and rootless overlayfs for RAM package support.
+- Keep the RAM session's limitations explicit: tmpfs may be swapped, and
+  network or desktop-service side effects are not rolled back.
+
+## 2.8
+
+- Create `/work/share/apt` when a sandbox starts, for both temporary sandboxes
+  and saved workspaces, so `9apt` has its download destination immediately.
+- When the sandbox shell exits, restore a regular shell in the same pane;
+  unsaved sandbox workspaces are still discarded.
+
 ## 2.7
 
 - Add `9history`, an interactive browser for saved encrypted command history.
@@ -12,9 +37,9 @@
   legacy-then-encrypted order as `9history`.
 - `9history` now includes legacy Bash history. Saving explicitly migrates
   remaining non-secret entries to the encrypted vault before truncating the
-  unchanged plaintext source. Memory-only sessions load safe legacy entries in
-  RAM only and never save new commands;
-  open a new pane after edits to refresh its line numbers.
+  unchanged plaintext source. On Esc, memory-only sessions load safe legacy
+  entries into RAM without unlocking the encrypted vault or saving new
+  commands. Open a new pane after edits to refresh its line numbers.
 - Keep Bash `HISTCONTROL`/`HISTIGNORE` filters from collapsing or hiding stored
   entries during startup, so scroll indices match the `9history` list. Add a
   confirmed clear-all action to `9history`.

@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+
+if [ "${TERMINAL9_RAM_SESSION:-}" = 1 ]; then
+    echo "Already in a RAM session. Type exit to close it and reopen regular Terminal9."
+    exit 1
+fi
+
+echo "9ram will replace this Terminal9 window. Running processes in it will stop."
+echo "The session uses tmpfs; Linux may swap tmpfs pages, and network/desktop effects persist."
+printf "Continue? [y/N] "
+IFS= read -r answer || exit 1
+case "$answer" in
+    y|Y) ;;
+    *) echo "Canceled."; exit 0 ;;
+esac
+
+launcher=${TERMINAL9_RAM_LAUNCHER:-/usr/libexec/terminal9-network/ram-session}
+if [ ! -f "$launcher" ]; then
+    echo "9ram: Terminal9 RAM launcher is missing." >&2
+    exit 1
+fi
+exec /usr/bin/python3 -I "$launcher"

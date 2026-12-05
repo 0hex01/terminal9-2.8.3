@@ -1,6 +1,6 @@
 # Network approval for Terminal9 panes
 
-Terminal9 offers three pane network modes:
+Terminal9 offers these pane network modes:
 
 - **Regular panes** stay on the host network, so `127.0.0.1` is the real host
   loopback and host-local services keep working. Each pane's processes are
@@ -21,8 +21,13 @@ Terminal9 offers three pane network modes:
   persistent host workspace (save it with `9save`, reopen with `9open`),
   writable install prefixes, and `9install` for rootless `.deb` extraction
   — see [SANDBOX.md](SANDBOX.md).
+- **`9ram` regular panes** default to the host network with no destination
+  approval prompts. Outbound packets are allowed immediately; the pane's
+  cgroup still blocks non-loopback inbound connections. Filesystem writes stay
+  in RAM. Explicit `9netns` and `9sandbox` panes retain their modes above.
+  See [RAM.md](RAM.md).
 
-For a new outbound destination, Terminal9
+In approval-gated panes, for a new outbound destination, Terminal9
 shows the protocol, numeric IP, port (for TCP/UDP), and pane ID. Decline or
 press **Esc** to block it. **Approve…** opens a masked sudo password dialog;
 **Esc there also cancels**, even after you've started typing. This applies to
@@ -43,8 +48,8 @@ dependencies, and its maintainer scripts grant the required file capability and
 enable the broker socket. Installing is a single step:
 
 ```sh
-sudo apt install ./terminal9_2.7_amd64.deb
-# or: sudo dpkg -i terminal9_2.7_amd64.deb
+sudo apt install ./terminal9_2.8.1_amd64.deb
+# or: sudo dpkg -i terminal9_2.8.1_amd64.deb
 ```
 
 `apt`/`dpkg` pulls in `python3`, `python3-gi`, `python3-netfilterqueue`,

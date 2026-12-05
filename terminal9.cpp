@@ -17,6 +17,7 @@
 
 #include <gtk/gtk.h>
 #include <gio/gunixsocketaddress.h>
+#include <glib-unix.h>
 #include <vte/vte.h>
 #include <algorithm>
 #include <signal.h>
@@ -44,6 +45,8 @@ static GdkRGBA g_fg = {0.9725, 0.8941, 0.3608, 1};   // rgb(248,228,92)
 static GdkRGBA g_bg = {0.0824, 0.5059, 0.1098, 1};   // rgb(21,129,28)
 static char   *g_bgimg = nullptr;   // path to background picture, or nullptr
 static char    g_self_id[32] = "";  // this window's pid, stamped on spawned shells
+static bool    g_ram_exit_requested = false;
+static bool    g_app_shutdown_requested = false;
 static constexpr char EDITOR_ACTIVE[] = "vte.ext.terminal9.editor";
 
 static bool debug_logging_enabled()
@@ -810,11 +813,31 @@ static gboolean on_term_key_press(GtkWidget *term, GdkEventKey *ev, gpointer lea
 static void close_leaf(GtkWidget *leaf);
 static GList *page_leaves(GtkWidget *page);
 static void apply_appearance_to(GtkWidget *leaf);
+enum PaneMode { PANE_REGULAR, PANE_NETNS, PANE_SANDBOX };
+static GtkWidget *make_leaf(int mode, const char *workspace);
+static GtkWidget *leaf_term(GtkWidget *leaf);
+static gboolean replace_child(GtkWidget *parent, GtkWidget *child, GtkWidget *repl);
 
-// shell exited (`exit`/Ctrl+D) or was killed: close just that pane.
-// close_leaf() handles "last pane in tab" -> close tab, and "last tab" ->
-// destroy the window. leaf is passed as a weak pointer: a leaf destroyed by
-// the pane-X path would otherwise leave a dangling pointer here.
+static gboolean restore_sandbox_pane(GtkWidget *sandbox, GtkWidget *regular)
+{
+    GtkWidget *parent = sandbox ? gtk_widget_get_parent(sandbox) : nullptr;
+    if (!parent || !regular)
+        return FALSE;
+
+    g_object_ref(sandbox);
+    if (!replace_child(parent, sandbox, regular)) {
+        g_object_unref(sandbox);
+        return FALSE;
+    }
+    g_object_set_data(G_OBJECT(sandbox), "closing", GINT_TO_POINTER(1));
+    gtk_widget_destroy(sandbox);
+    g_object_unref(sandbox);
+    gtk_widget_grab_focus(leaf_term(regular));
+    return TRUE;
+}
+
+// A sandbox shell exit returns its pane to a fresh regular shell. Other shell
+// exits close the pane; leaf is weak so a destroyed widget is never reused.
 static void on_child_exited(VteTerminal * /*term*/, gint status, gpointer leaf_wp)
 {
     GtkWidget *leaf = leaf_wp ? *(GtkWidget **)leaf_wp : nullptr;
@@ -823,8 +846,43 @@ static void on_child_exited(VteTerminal * /*term*/, gint status, gpointer leaf_w
         g_print("terminal9: child-exited status=%d leaf=%p\n", status, (void*)leaf);
         fflush(stdout);
     }
-    if (leaf)
-        close_leaf(leaf);
+    if (g_app_shutdown_requested || !leaf || g_object_get_data(G_OBJECT(leaf), "closing"))
+        return;
+
+    if (g_getenv("TERMINAL9_RAM_SESSION") &&
+        g_str_equal(g_getenv("TERMINAL9_RAM_SESSION"), "1")) {
+        if (g_ram_exit_requested)
+            return;
+        g_ram_exit_requested = true;
+        GtkWidget *window = app.window;
+        app.window = nullptr;
+        app.notebook = nullptr;
+        if (window)
+            gtk_widget_destroy(window);
+        gtk_main_quit();
+        return;
+    }
+
+    int mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(leaf), "pane-mode"));
+    if (mode == PANE_SANDBOX && app.window && app.notebook &&
+        GTK_IS_WINDOW(app.window) && GTK_IS_NOTEBOOK(app.notebook) &&
+        !gtk_widget_in_destruction(app.window) &&
+        !gtk_widget_in_destruction(app.notebook)) {
+        GtkWidget *parent = gtk_widget_get_parent(leaf);
+        if (parent) {
+            GtkWidget *next = make_leaf(PANE_REGULAR, nullptr);
+            if (next && restore_sandbox_pane(leaf, next)) {
+                gui_log("sandbox child exited; restored regular pane");
+                return;
+            }
+            if (next) {
+                g_object_set_data(G_OBJECT(next), "closing", GINT_TO_POINTER(1));
+                gtk_widget_destroy(next);
+            }
+            gui_log("could not restore regular pane after sandbox exit");
+        }
+    }
+    close_leaf(leaf);
 }
 
 // runs in the forked child before exec: undo the SIGHUP ignore that
@@ -839,6 +897,13 @@ static void reset_child_signals(gpointer)
 // Resolve the Bash startup file relative to either an installed or a build-tree binary.
 static gchar *data_file_path(const char *name)
 {
+    const char *resource_root = g_getenv("TERMINAL9_RESOURCE_ROOT");
+    if (resource_root && *resource_root) {
+        gchar *path = g_build_filename(resource_root, name, nullptr);
+        if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
+            return path;
+        g_free(path);
+    }
     g_autofree gchar *exe = g_file_read_link("/proc/self/exe", nullptr);
     if (!exe)
         return nullptr;
@@ -870,8 +935,6 @@ static void on_shell_spawned(VteTerminal *term, GPid, GError *error, gpointer)
         vte_terminal_feed(VTE_TERMINAL(term), message, -1);
     }
 }
-
-enum PaneMode { PANE_REGULAR, PANE_NETNS, PANE_SANDBOX };
 
 static GtkWidget *spawn_term(int mode, const char *endpoint, const char *sandbox_dir)
 {
@@ -911,15 +974,42 @@ static GtkWidget *spawn_term(int mode, const char *endpoint, const char *sandbox
     char **envv = g_get_environ();
     if (endpoint) envv = g_environ_setenv(envv, "TERMINAL9_PANE_SOCKET", endpoint, TRUE);
     if (sandbox_dir) envv = g_environ_setenv(envv, "TERMINAL9_SANDBOX_DIR", sandbox_dir, TRUE);
+    if (self)
+        envv = g_environ_setenv(envv, "TERMINAL9_BIN", self, TRUE);
     gui_log("spawn_term mode=%d endpoint=%s sandbox_dir=%s", mode,
             endpoint ? endpoint : "(none)", sandbox_dir ? sandbox_dir : "(none)");
     if (startup && self)
         envv = g_environ_setenv(envv, "TERMINAL9_HISTORY_BIN", self, TRUE);
     envv = g_environ_setenv(envv, "TERM9_OWNER", g_self_id, TRUE);
 
+    const char *source_root = g_getenv("TERMINAL9_SOURCE_ROOT");
+    g_autofree gchar *source_launcher = source_root
+        ? g_build_filename(source_root, "network", "launch.py", nullptr) : nullptr;
     g_autofree gchar *local_launcher = bin ? g_build_filename(bin, "network", "launch.py", nullptr) : nullptr;
     const char *launcher = local_launcher && g_file_test(local_launcher, G_FILE_TEST_IS_REGULAR)
-        ? local_launcher : "/usr/libexec/terminal9-network/launch";
+        ? local_launcher
+        : source_launcher && g_file_test(source_launcher, G_FILE_TEST_IS_REGULAR)
+            ? source_launcher
+            : g_getenv("TERMINAL9_LAUNCHER") ? g_getenv("TERMINAL9_LAUNCHER")
+                : "/usr/libexec/terminal9-network/launch";
+    g_autofree gchar *local_ram = bin ? g_build_filename(bin, "network", "ram-session.py", nullptr) : nullptr;
+    g_autofree gchar *source_ram = source_root
+        ? g_build_filename(source_root, "network", "ram-session.py", nullptr) : nullptr;
+    const char *ram_launcher = local_ram && g_file_test(local_ram, G_FILE_TEST_IS_REGULAR)
+        ? local_ram
+        : source_ram && g_file_test(source_ram, G_FILE_TEST_IS_REGULAR)
+            ? source_ram
+            : g_getenv("TERMINAL9_RAM_LAUNCHER") ? g_getenv("TERMINAL9_RAM_LAUNCHER")
+                : "/usr/libexec/terminal9-network/ram-session";
+    if (local_launcher && g_file_test(local_launcher, G_FILE_TEST_IS_REGULAR)) {
+        g_autofree gchar *resource_root = g_build_filename(bin, "shell", nullptr);
+        envv = g_environ_setenv(envv, "TERMINAL9_SOURCE_ROOT", bin, TRUE);
+        envv = g_environ_setenv(envv, "TERMINAL9_RESOURCE_ROOT", resource_root, TRUE);
+    } else if (!g_getenv("TERMINAL9_RESOURCE_ROOT")) {
+        envv = g_environ_setenv(envv, "TERMINAL9_RESOURCE_ROOT", "/usr/share/terminal9", TRUE);
+    }
+    envv = g_environ_setenv(envv, "TERMINAL9_LAUNCHER", launcher, TRUE);
+    envv = g_environ_setenv(envv, "TERMINAL9_RAM_LAUNCHER", ram_launcher, TRUE);
     if (!g_file_test(launcher, G_FILE_TEST_IS_REGULAR)) {
         g_printerr("terminal9[%ld]: network launcher is missing: %s\n",
                    static_cast<long>(getpid()), launcher);
@@ -988,8 +1078,6 @@ static GtkWidget *spawn_term(int mode, const char *endpoint, const char *sandbox
 }
 
 // ---------------------------------------------------------------- sandbox workspace
-
-static GtkWidget *leaf_term(GtkWidget *leaf);
 
 static gchar *sandbox_root(void)
 {
@@ -1732,7 +1820,8 @@ static const char *pane_action(GtkWidget *leaf, char op)
         pane_confirm(leaf, "Replace this pane with a sandbox?",
             "This closes the current shell and discards its screen. Existing detached jobs are not moved. "
             "The sandbox starts offline with a workspace shown in the pane header; run 9save to keep it "
-            "and 9open to reopen a saved sandbox. Exiting an unsaved sandbox deletes its workspace.")) {
+            "and 9open to reopen a saved sandbox. Typing exit returns this pane to a regular shell; "
+            "an unsaved sandbox workspace is discarded.")) {
         gui_log("sandbox swap: creating sandbox leaf");
         GtkWidget *next = make_leaf(PANE_SANDBOX);
         gui_log("sandbox swap: new leaf=%p parent=%p", (void*)next, (void*)gtk_widget_get_parent(leaf));
@@ -2383,7 +2472,7 @@ static void about_dialog()
 {
     gtk_show_about_dialog(GTK_WINDOW(app.window),
                           "program-name", "terminal9",
-                          "version", "2.7",
+                          "version", "2.8.1",
                           "comments", "A VTE-based terminal emulator",
                           nullptr);
 }
@@ -2603,6 +2692,16 @@ static gboolean on_key_press(GtkWidget * /*w*/, GdkEventKey *ev, gpointer /*d*/)
     return FALSE;
 }
 
+static gboolean close_for_ram_restart(gpointer)
+{
+    g_app_shutdown_requested = true;
+    if (app.window)
+        gtk_widget_destroy(app.window);
+    else
+        gtk_main_quit();
+    return G_SOURCE_REMOVE;
+}
+
 // ---------------------------------------------------------------- main
 
 int main(int argc, char **argv)
@@ -2611,19 +2710,26 @@ int main(int argc, char **argv)
         return history_store::session();
     if (argc == 2 && !strcmp(argv[1], "--history-edit-session"))
         return history_store::session(true);
+    bool ram_instance = argc == 2 && !strcmp(argv[1], "--ram-instance");
     // detach into the background: running `terminal9` opens a window and
     // immediately returns the caller's prompt. The detached child lives in
     // its own session, so the controlling terminal's signals (SIGHUP when
     // the window closes, SIGINT from Ctrl+C) can never reach it.
-    pid_t pid = fork();
-    if (pid < 0) return 1;
-    if (pid > 0) _exit(0);
-    setsid();
+    if (ram_instance) {
+        argc = 1;
+        argv[1] = nullptr;
+    } else {
+        pid_t pid = fork();
+        if (pid < 0) return 1;
+        if (pid > 0) _exit(0);
+        setsid();
+    }
 
     signal(SIGHUP, SIG_IGN);
     snprintf(g_self_id, sizeof g_self_id, "%ld", (long)getpid());
 
     gtk_init(&argc, &argv);
+    g_unix_signal_add(SIGUSR1, close_for_ram_restart, nullptr);
     load_appearance();
     register_editor_property();
 
@@ -2685,6 +2791,12 @@ int main(int argc, char **argv)
     g_signal_connect(app.notebook, "page-removed", G_CALLBACK(update_tabs), nullptr);
 
     gtk_widget_show_all(app.window);
+    while (gtk_events_pending())
+        gtk_main_iteration();
+    gdk_display_sync(gdk_display_get_default());
+    const char *ready_file = g_getenv("TERMINAL9_RAM_READY_FILE");
+    if (ready_file && *ready_file)
+        g_file_set_contents(ready_file, "ready\n", -1, nullptr);
     gtk_main();
     return 0;
 }

@@ -133,7 +133,7 @@ def sweep_stale_cgroups():
                            stderr=subprocess.DEVNULL)
 
 
-def run_cgroup(control, lease, pane_pid, pane_start, uid):
+def run_cgroup(control, lease, pane_pid, pane_start, uid, ram_mode=False):
     """Host-network pane: same approve/deny gate, scoped by cgroupv2 match.
 
     Loopback is exempt so host-local apps (e.g. mixer -> 127.0.0.1) keep
@@ -142,9 +142,12 @@ def run_cgroup(control, lease, pane_pid, pane_start, uid):
     ones arriving on loopback: a GUI app or local server started inside a
     pane must still accept connections from other host-local processes.
     Note that socket cgroupv2 only matches socket-backed packets.
+
+    RAM panes start with outbound approval disabled but keep the cgroup's
+    non-loopback inbound drop rule. The pane owner may turn approval back on.
     """
     sweep_stale_cgroups()
-    gate = Gate(control)
+    gate = Gate(control, enabled=not ram_mode)
     queue = NetfilterQueue()
     bound = False
     for _ in range(16):
@@ -221,7 +224,9 @@ def run_cgroup(control, lease, pane_pid, pane_start, uid):
                                     if action == b"stats":
                                         client.send(json.dumps(gate.stats).encode())
                                         continue
-                                    if action in (b"enable", b"disable") and credentials(client)[1] == 0:
+                                    client_uid = credentials(client)[1]
+                                    if action in (b"enable", b"disable") and (
+                                            client_uid == 0 or (ram_mode and client_uid == uid)):
                                         gate.set_enabled(action == b"enable")
                                     elif action != b"status":
                                         continue
@@ -283,19 +288,20 @@ def run():
     msg, fds, flags, _ = control.recvmsg(16, socket.CMSG_SPACE(4), socket.MSG_CMSG_CLOEXEC)
     sandbox = msg == b"S"
     netns_mode = msg == b"I"
+    ram_mode = msg[:1] == b"R" and len(msg) == 9
     cgroup_mode = msg[:1] == b"L" and len(msg) == 9
-    if (not (sandbox or netns_mode or cgroup_mode) or flags & socket.MSG_CTRUNC or
+    if (not (sandbox or netns_mode or cgroup_mode or ram_mode) or flags & socket.MSG_CTRUNC or
         len(fds) != 1 or
         fds[0][:2] != (socket.SOL_SOCKET, socket.SCM_RIGHTS) or len(fds[0][2]) != 4):
         raise ValueError("invalid pane request")
-    pane_start = struct.unpack("<Q", msg[1:])[0] if cgroup_mode else 0
+    pane_start = struct.unpack("<Q", msg[1:])[0] if cgroup_mode or ram_mode else 0
     lease = struct.unpack("i", fds[0][2])[0]
     if not stat.S_ISFIFO(os.fstat(lease).st_mode) or fcntl.fcntl(lease, fcntl.F_GETFL) & os.O_ACCMODE:
         raise ValueError("invalid pane lease")
     log(f"broker starting pid={pane_pid} uid={uid} gid={gid} "
-        f"mode={'sandbox' if sandbox else 'netns' if netns_mode else 'cgroup'}")
-    if cgroup_mode:
-        run_cgroup(control, lease, pane_pid, pane_start, uid)
+        f"mode={'sandbox' if sandbox else 'netns' if netns_mode else 'ram' if ram_mode else 'cgroup'}")
+    if cgroup_mode or ram_mode:
+        run_cgroup(control, lease, pane_pid, pane_start, uid, ram_mode=ram_mode)
         return
     # pasta drops to the pane owner before opening its target. Pin the netns
     # in a private mount namespace instead of granting access to root's /proc.

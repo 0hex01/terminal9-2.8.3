@@ -3,6 +3,16 @@
 For pane-scoped network approvals, sudo password cancellation, and manual
 broker installation, see [NETWORK.md](NETWORK.md).
 
+`9ram` regular panes have networking on without approval prompts. Their shell
+has UID 0 only within a user namespace mapped to the launching host user.
+Writable package files and databases live on tmpfs, while host files remain
+read-only. The RAM pane namespace hides host PIDs and system service sockets,
+disables APT's host integration hooks, and denies service starts through
+`policy-rc.d`.
+Desktop sockets remain exposed for GUI use; external effects through these
+sockets or the network are not rolled back. See [RAM.md](RAM.md) for package
+compatibility and swap limitations.
+
 Terminal9 rejects the entire paste if clipboard text contains an escape character,
 another C0/C1 control (except tab or newline), or a bidirectional formatting
 control. It does not silently rewrite a command. Single-line pastes, including

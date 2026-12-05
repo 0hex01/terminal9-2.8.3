@@ -360,9 +360,28 @@ exec env SUDO_UID=0 "$5"
     finally:
         child.close(force=True)
     assert vault.read_bytes() == before
+    auth_calls = (home/"auth.calls").read_bytes()
+    ram_env = dict(env, TERMINAL9_RAM_SESSION="1", HISTFILE="/dev/null",
+                   USER="t9-test", LOGNAME="t9-test")
+    child = pexpect.spawn("/bin/bash", ["--rcfile", str(shell/"terminal9.bashrc"), "-i"],
+                          env=ram_env, cwd=home, timeout=8)
+    try:
+        child.expect_exact(b"RAM session; command history stays in this shell's memory")
+        child.expect_exact(b"T9> ")
+        child.sendline(b"printf ram-mode-history-marker > ram-mode.result")
+        wait(lambda: (home/"ram-mode.result").exists())
+        child.sendline(b" builtin history > ram-mode.history")
+        wait(lambda: (home/"ram-mode.history").exists())
+        assert b"ram-mode-history-marker" in (home/"ram-mode.history").read_bytes()
+        assert b"legacy-ok" not in (home/"ram-mode.history").read_bytes()
+    finally:
+        child.close(force=True)
+    assert (home/"auth.calls").read_bytes() == auth_calls
+    assert vault.read_bytes() == before and (home/".bash_history").read_bytes() == legacy
     print("PASS: pressing Esc cancels without Enter and restores the tty interrupt key")
     print("PASS: authentication requested per session; authenticated scroll includes legacy history, "
-          "memory-only sessions do not, and restart recall, completion, redaction, and isolation work")
+          "memory-only and RAM sessions do not persist commands, and restart recall, completion, "
+          "redaction, and isolation work")
 
 
 def legacy_import_tests(home):

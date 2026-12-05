@@ -1,14 +1,14 @@
 {
   "name": "@0hex01/terminal9",
-  "version": "2.7.0",
+  "version": "2.8.1",
   "description": "Terminal9 - Linux terminal emulator (GTK 3 + VTE) with tabs, split panes, encrypted history, per-pane network isolation, and an offline sandbox mode. Distributed as a self-contained amd64 .deb.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/0hex01/terminal9-2.7.git"
+    "url": "https://github.com/0hex01/terminal9-2.8.1.git"
   },
   "homepage": "https://terminal9.neocities.org/",
-  "bugs": "https://github.com/0hex01/terminal9-2.7/issues",
+  "bugs": "https://github.com/0hex01/terminal9-2.8.1/issues",
   "keywords": [
     "terminal",
     "terminal-emulator",
@@ -24,8 +24,9 @@
     "x64"
   ],
   "files": [
-    "terminal9_2.7_amd64.deb",
+    "terminal9_2.8.1_amd64.deb",
     "README.md",
+    "RAM.md",
     "LICENSE"
   ],
   "publishConfig": {

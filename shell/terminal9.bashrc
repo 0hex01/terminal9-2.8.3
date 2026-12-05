@@ -10,7 +10,12 @@ unset TERMINAL9_HISTORY_SESSION_ACTIVE TERMINAL9_LEGACY_HISTORY_FILE
 _terminal9_history_file=${HISTFILE-}
 _terminal9_history_enabled=${HISTFILE+x}
 HISTFILE=/dev/null
-if [[ $_terminal9_history_enabled && $_terminal9_history_file != /dev/null && -o history ]]; then
+if [[ ${TERMINAL9_RAM_SESSION:-} == 1 ]]; then
+    printf '%s\n' "Terminal9: RAM session; command history stays in this shell's memory and will not be saved." >&2
+    if [[ ${TERMINAL9_RAM_ROOT:-} == 1 ]]; then
+        printf '%s\n' "Terminal9: network is on; sudo/apt changes apply only to this RAM pane and are discarded on exit." >&2
+    fi
+elif [[ $_terminal9_history_enabled && $_terminal9_history_file != /dev/null && -o history ]]; then
     _terminal9_legacy_file=${_terminal9_history_file:-$_terminal9_legacy}
     if [[ $_terminal9_legacy_file != /dev/null ]]; then
         case $_terminal9_legacy_file in

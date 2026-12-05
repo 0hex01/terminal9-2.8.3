@@ -11,6 +11,10 @@ import subprocess
 import sys
 import termios
 
+if os.environ.get("TERMINAL9_RAM_SESSION") == "1":
+    print("9history is unavailable in RAM mode; this shell's history is memory-only.")
+    raise SystemExit(0)
+
 HELPER = "/usr/libexec/terminal9-network/history-helper"
 LEGACY_LIMIT = 16 * 1024 * 1024
 CLEAR_ALL = "clear-all"

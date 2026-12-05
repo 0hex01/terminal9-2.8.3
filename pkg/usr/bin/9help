@@ -38,6 +38,8 @@ Commands
   9private on|off|status   Turn private output on/off or check this pane
   9clear             Clear the visible screen and scrollback in this pane
   9sandbox           Replace this pane's shell with an offline sandbox
+  9ram               Restart this window in a volatile RAM-backed session
+                     Outbound network is on; sudo/apt changes stay in RAM
   9save              Name and keep this sandbox's workspace for later
   9open              Reopen a saved sandbox in this pane
   9delete            Permanently delete a saved sandbox
@@ -58,7 +60,8 @@ Commands
   9signed-off        Disable helper hash verification (sudo; high risk)
   9signed-status     Show whether signed-artifact enforcement is enabled
   terminal9          Launch Terminal9
-  exit               Leave the shell and close its pane
+  exit               Close a regular pane; in a sandbox, return to regular shell;
+                     in RAM mode, close the RAM window and reopen regular Terminal9
 
 Network controls (inside the affected pane, with the broker installed)
   terminal9-networkctl status    Show approval mode; no password required

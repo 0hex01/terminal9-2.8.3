@@ -28,11 +28,16 @@ try:
     assert info["sandbox"]
     with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as ui:
         ui.bind(tmp+"/ui")
+        workspace=Path(tmp)/"workspace"
+        workspace.mkdir()
+        sandbox_command(info["mode"],tmp+"/ui",str(workspace))
+        assert (workspace/"share"/"apt").is_dir()
         cmd=sandbox_command(info["mode"],tmp+"/ui")
         probe=r'''
 import os, socket, sys, subprocess
 from pathlib import Path
 assert os.getcwd()=="/work" and not Path("/home/user").exists()
+assert Path("/work/share/apt").is_dir() and os.access("/work/share/apt", os.W_OK)
 assert not Path("/run/user").exists() and not Path("/run/terminal9-network").exists()
 assert not any(os.getenv(k) for k in ("DISPLAY","SSH_AUTH_SOCK","DBUS_SESSION_BUS_ADDRESS"))
 assert "CapEff:\t0000000000000000" in Path("/proc/self/status").read_text()

@@ -4,7 +4,11 @@ Terminal9 is a Linux terminal emulator written in C++ with GTK 3 and VTE. It
 supports tabs, nested split panes, scrollback, Bash history suggestions, and —
 new in 2.4, extended in 2.5 — per-pane network isolation with explicit
 connection approval, encrypted command history, private-output mode, and an
-offline sandbox mode with a host share folder and `.deb` extraction.
+offline sandbox mode with a host share folder and `.deb` extraction. Version
+2.7 introduced `9history` for browsing, migrating, deleting, and clearing
+saved and legacy history, with matching 1-based positions while scrolling.
+Version 2.8 added sandbox startup and exit fixes. Version 2.8.1 adds `9ram`
+to restart the current window in a volatile RAM-backed environment.
 
 ## Install (Debian/Ubuntu amd64)
 
@@ -13,7 +17,7 @@ integration, and the privileged network broker, and declares its own
 dependencies:
 
 ```sh
-sudo apt install ./terminal9_2.7_amd64.deb
+sudo apt install ./terminal9_2.8.1_amd64.deb
 ```
 
 That single command installs everything and activates the network broker
@@ -72,8 +76,9 @@ grants.
 | `9netns` | Move pane into its own network namespace (pasta); `127.0.0.1` becomes pane-local |
 | `9netns off` | Return the pane to the host network |
 | `9gui <cmd>` | Run a program outside the pane's network cgroup (systemd user scope) so GUI apps and the local servers they spawn can accept inbound connections |
-| `9history` | Browse encrypted and legacy history; mark entries with `d`, save deletions or migration with `s`, or quit with `q` |
+| `9history` | Browse encrypted and legacy history; mark entries with `d`, save changes with `s`, clear all with `c` then `y`, or quit with `q` |
 | `9sandbox` | Replace the pane with an offline bubblewrap sandbox (private namespaces, workspace-backed `/work`) |
+| `9ram` | Restart this Terminal9 window in a volatile RAM-backed session |
 | `9save` | Name and keep the current sandbox's workspace |
 | `9open` | Reopen a saved sandbox in this pane |
 | `9delete` | Permanently delete a saved sandbox |
@@ -84,7 +89,7 @@ grants.
 | `terminal9-networkctl disable` | Stop prompts in this pane only (sudo) |
 | `terminal9-networkctl enable` | Require approval again, clearing prior grants (sudo) |
 
-Run `9history` in a Terminal9 pane to browse the encrypted saved-command
+Run `9history` in a Terminal9 pane to browse the combined legacy and encrypted
 history. Use Up/Down or Page Up/Page Down to scroll, `d` to mark the selected
 entry, `u` to undo the last mark, `s` to review and confirm changes, `c` then
 `y` to clear all history, or `q` to quit without saving. The command requests
@@ -118,15 +123,30 @@ Unsaved workspaces are deleted when the pane closes. Inside the sandbox,
 `9apt pkg` downloads `.deb` packages with dependencies into the share
 folder and `9install file.deb` extracts them without root. The package also
 ships a bundled **example** saved sandbox (open it with `9open`) containing
-a small `sysmon` monitor at `/work/sysmon`. See [SANDBOX.md](SANDBOX.md).
+a small `sysmon` monitor at `/work/sysmon`. Typing `exit` in the sandbox
+returns the pane to a regular shell; unsaved workspace contents are discarded.
+See [SANDBOX.md](SANDBOX.md).
+
+`9ram` starts a new Terminal9 window with a temporary home/config/cache on
+`/dev/shm` and the host filesystem mounted read-only, then closes the current
+window. Type `exit` in any RAM-window shell to close that window and reopen
+regular Terminal9. Networking is on by default without destination approval
+prompts. It preserves custom `PATH` directories read-only. Regular RAM
+panes have namespace-root privileges: `sudo apt update`, `sudo apt install`, and
+`sudo dpkg -i` operate on disposable filesystem layers and a RAM copy of the
+package database. Installed programs run at their usual paths inside the pane
+and disappear when it exits. RAM history stays in shell memory. This is a volatile filesystem
+session, not a guarantee that data never reaches swap; network requests and
+desktop-service actions can persist. See [RAM.md](RAM.md).
 
 ## Encrypted command history
 
-Each interactive Bash pane can persist history encrypted at rest
-(AES-256-GCM). The first pane after install asks for your sudo password to
-unlock; **Esc** gives a memory-only session for that pane. Up/Down browse
-history, Right Arrow accepts gray inline suggestions one character at a
-time, and commands that look like secrets are never saved.
+Each interactive Bash pane requests fresh authentication to access the
+encrypted history vault (AES-256-GCM). **Esc** starts a memory-only session:
+safe legacy history is loaded into RAM if available, the encrypted vault stays
+locked, and new commands are not saved. Up/Down browse history, Right Arrow
+accepts gray inline suggestions one character at a time, and commands that
+look like secrets are never saved.
 
 `9signed-on` / `9signed-off` / `9signed-status` control hash-verification
 enforcement for the privileged history helper (on by default). See
@@ -160,7 +180,7 @@ sudo apt install build-essential pkg-config libgtk-3-dev libvte-2.91-dev \
   nftables iproute2 passt libcap2-bin sudo bubblewrap python3-cryptography
 make
 ./terminal9
-make package   # builds terminal9_2.7_amd64.deb
+make package   # builds terminal9_2.8.1_amd64.deb
 ```
 
 For source installs that need the network broker without the deb, run

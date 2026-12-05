@@ -6,6 +6,7 @@ import os
 import re
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -197,6 +198,83 @@ def proc_starttime():
         return None
 
 
+def trusted_systemd_socket_peer(pid):
+    """Recognize root's socket-activated broker through a rootless userns.
+
+    In 9ram, bubblewrap maps host root outside the pane's uid namespace, so
+    SO_PEERCRED reports the kernel's overflow IDs instead of uid 0. Only
+    accept that case for systemd's PID 1 on the read-only RAM root and the
+    root-owned Terminal9 socket path.
+    """
+    if pid != 1 or os.environ.get("TERMINAL9_RAM_SESSION") != "1":
+        return False
+    try:
+        with open("/proc/sys/kernel/overflowuid", encoding="ascii") as handle:
+            overflow_uid = int(handle.read())
+        with open("/proc/sys/kernel/overflowgid", encoding="ascii") as handle:
+            overflow_gid = int(handle.read())
+        if not (os.statvfs("/").f_flag & getattr(os, "ST_RDONLY", 1)):
+            return False
+        with open("/proc/1/comm", encoding="ascii") as handle:
+            init_name = handle.read().strip()
+        if init_name != "systemd":
+            return False
+        status = {}
+        with open("/proc/1/status", encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith(("Uid:", "Gid:")):
+                    key, values = line.split(":", 1)
+                    status[key] = [int(value) for value in values.split()]
+        if status.get("Uid") != [overflow_uid] * 4 or status.get("Gid") != [overflow_gid] * 4:
+            return False
+
+        run_dir = os.lstat("/run")
+        broker_dir = os.lstat("/run/terminal9-network")
+        broker_socket = os.lstat("/run/terminal9-network/control")
+        if not stat.S_ISDIR(run_dir.st_mode) or not stat.S_ISDIR(broker_dir.st_mode):
+            return False
+        if not stat.S_ISSOCK(broker_socket.st_mode):
+            return False
+        if any((entry.st_uid, entry.st_gid) != (overflow_uid, overflow_gid)
+               for entry in (run_dir, broker_dir, broker_socket)):
+            return False
+        if (run_dir.st_mode | broker_dir.st_mode) & 0o022:
+            return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def trusted_broker_peer(pid, uid):
+    if uid == 0:
+        return True
+    if pid != 1:
+        return False
+    overflow_uid = 65534
+    try:
+        with open("/proc/sys/kernel/overflowuid", encoding="ascii") as handle:
+            overflow_uid = int(handle.read())
+    except (OSError, ValueError):
+        pass
+    return uid == overflow_uid and trusted_systemd_socket_peer(pid)
+
+
+def exec_ram_shell(args):
+    if not args or not args[0].startswith("/"):
+        raise RuntimeError("RAM pane requires an absolute shell path")
+    directory = os.path.dirname(os.path.realpath(__file__))
+    helper = os.path.join(directory, "ram-root.py")
+    if not os.path.isfile(helper):
+        helper = os.path.join(directory, "ram-root")
+    if not os.path.isfile(helper):
+        raise RuntimeError("RAM root launcher is missing; reinstall Terminal9")
+    os.execv("/usr/bin/python3", ["/usr/bin/python3", "-I", helper, *args])
+
+
+def cgroup_payload(start, ram_mode=False):
+    return (b"R" if ram_mode else b"L") + struct.pack("<Q", start)
+
+
 def run():
     try:
         os.fstat(3)  # read end of the GUI-owned lease
@@ -206,6 +284,7 @@ def run():
     sandbox = flag == ["--sandbox"]
     netns = flag == ["--netns"]
     isolated = sandbox or netns
+    ram_mode = os.environ.get("TERMINAL9_RAM_SESSION") == "1" and not isolated
     log(f"starting pane launch mode={'sandbox' if sandbox else 'netns' if netns else 'cgroup'} args={sys.argv[1:]!r}")
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     sock.settimeout(10)
@@ -216,9 +295,11 @@ def run():
             "cannot reach the Terminal9 network broker at /run/terminal9-network/control: "
             f"{e}. Install or repair it with 'sudo make install-network' and enable "
             "terminal9-network.socket") from e
-    _, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-    if uid != 0:
+    peer_pid, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if not trusted_broker_peer(peer_pid, uid):
         raise RuntimeError("untrusted network service")
+    if uid != 0:
+        log("trusted systemd broker peer uses overflow credentials in RAM user namespace")
     if sandbox:
         payload = b"S"
     elif netns:
@@ -227,7 +308,7 @@ def run():
         start = proc_starttime()
         if start is None:
             raise RuntimeError("cannot determine the pane process identity for cgroup placement")
-        payload = b"L" + struct.pack("<Q", start)
+        payload = cgroup_payload(start, ram_mode=ram_mode)
     sock.sendmsg([payload], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [3]))])
     raw = sock.recv(512)
     if not raw:
@@ -240,7 +321,7 @@ def run():
         raise RuntimeError("sandbox is not supported by the installed broker; reinstall the Terminal9 network helpers")
     if netns and reply.get("netns") is not True:
         raise RuntimeError("network namespaces are not supported by the installed broker; reinstall the Terminal9 network helpers")
-    log(f"broker accepted pane={pane} mode={'sandbox' if sandbox else 'netns' if netns else 'cgroup'}")
+    log(f"broker accepted pane={pane} mode={'sandbox' if sandbox else 'netns' if netns else 'ram' if ram_mode else 'cgroup'}")
     if not os.fork():
         try:
             monitor(sock, pane)
@@ -282,6 +363,11 @@ def run():
                     log(f"sandbox net restore reply: {m.recv(64)!r}")
             except OSError as e:
                 log(f"sandbox net restore failed: {e}")
+    if ram_mode:
+        os.environ["TERMINAL9_MODE_SOCK"] = reply["mode"]
+        log("RAM pane network is on by default; per-pane inbound isolation remains active")
+        exec_ram_shell(args)
+        return
     elif not args or not args[0].startswith("/"):
         raise RuntimeError(f"refusing to execute a non-absolute shell path: {args!r}")
     if isolated:
@@ -338,6 +424,7 @@ def sandbox_command(mode, ui, workspace=None):
         # so installs have somewhere to land.
         for sub in ("share", "usr-local", "opt", "srv"):
             os.makedirs(os.path.join(workspace, sub), exist_ok=True)
+        os.makedirs(os.path.join(workspace, "share", "apt"), exist_ok=True)
         args += ["--bind", workspace, "/work",
                  "--bind", os.path.join(workspace, "share"), "/work/share",
                  "--bind", os.path.join(workspace, "usr-local"), "/usr/local",
@@ -345,6 +432,7 @@ def sandbox_command(mode, ui, workspace=None):
                  "--bind", os.path.join(workspace, "srv"), "/srv"]
     else:
         args += ["--size", "67108864", "--tmpfs", "/work",
+                 "--dir", "/work/share", "--dir", "/work/share/apt",
                  # Writable system prefixes so installers (make install,
                  # ./configure, pip --prefix, etc.) have real paths to land in.
                  # tmpfs — discarded when the sandbox exits.

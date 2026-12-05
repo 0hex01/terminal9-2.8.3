@@ -105,6 +105,33 @@ static void private_output()
                       gtk_adjustment_get_page_size(adj)+1);
 }
 
+static void sandbox_exit_restores_regular()
+{
+    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *sandbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *sandbox_term = vte_terminal_new();
+    GtkWidget *regular = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *regular_term = vte_terminal_new();
+    g_object_set_data(G_OBJECT(sandbox), "term", sandbox_term);
+    g_object_set_data(G_OBJECT(regular), "term", regular_term);
+    gtk_box_pack_start(GTK_BOX(sandbox), sandbox_term, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(regular), regular_term, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(page), sandbox, TRUE, TRUE, 0);
+    gtk_container_add(GTK_CONTAINER(window), page);
+    gtk_widget_show_all(window);
+    Fixture::pump();
+
+    g_assert_true(restore_sandbox_pane(sandbox, regular));
+    GList *children = gtk_container_get_children(GTK_CONTAINER(page));
+    g_assert_cmpuint(g_list_length(children), ==, 1);
+    g_assert_true(children->data == regular);
+    g_list_free(children);
+
+    gtk_widget_destroy(window);
+    Fixture::pump();
+}
+
 static void horizontal()
 {
     Fixture f;
@@ -329,6 +356,7 @@ int main(int argc, char **argv)
     g_test_add_func("/drop/paths", drop_paths);
     g_test_add_func("/clipboard/policy", clipboard_policy);
     g_test_add_func("/privacy/scrollback-and-clear", private_output);
+    g_test_add_func("/sandbox/exit-restores-regular", sandbox_exit_restores_regular);
     g_test_add_func("/appearance/restart", appearance_restart);
     return g_test_run();
 }

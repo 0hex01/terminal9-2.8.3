@@ -24,6 +24,8 @@ sudo apt install python3 python3-gi gir1.2-gtk-3.0 python3-netfilterqueue \
 
 `python3-cryptography` is needed only to build the history vault tests; the
 shipped `history-helper` is a compiled helper, not a Python script.
+RAM package support requires bubblewrap 0.12 or newer and kernel support for
+rootless overlayfs.
 
 ## Build
 
@@ -64,8 +66,8 @@ Run it from the build tree without installing:
 
 ```sh
 make package
-# produces ./terminal9_2.7_amd64.deb
-sudo apt install ./terminal9_2.7_amd64.deb
+# produces ./terminal9_2.8.1_amd64.deb
+sudo apt install ./terminal9_2.8.1_amd64.deb
 ```
 
 The package is self-contained: it ships the full network stack, systemd units,

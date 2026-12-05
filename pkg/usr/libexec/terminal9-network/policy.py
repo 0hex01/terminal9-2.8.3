@@ -42,12 +42,12 @@ RULES = """table inet terminal9 {
 
 
 class Gate:
-    def __init__(self, control):
+    def __init__(self, control, enabled=True):
         self.control = control
         self.allowed = set()
         self.pending = {}
         self.cooldown = {}
-        self.enabled = True
+        self.enabled = enabled
         self.stats = {"queued": 0, "accepted": 0, "dropped": 0}
 
     def set_enabled(self, enabled):
