@@ -1,18 +1,32 @@
 # Terminal9 loads this only for interactive Bash panes.
 [[ $- == *i* ]] || return
+unset TERMINAL9_HISTORY_SESSION_ACTIVE TERMINAL9_LEGACY_HISTORY_FILE
 _terminal9_legacy=${HISTFILE:-$HOME/.bash_history}
 HISTFILE=
 if [[ -r ~/.bashrc ]]; then
     source ~/.bashrc
 fi
+unset TERMINAL9_HISTORY_SESSION_ACTIVE TERMINAL9_LEGACY_HISTORY_FILE
 _terminal9_history_file=${HISTFILE-}
 _terminal9_history_enabled=${HISTFILE+x}
 HISTFILE=/dev/null
 if [[ $_terminal9_history_enabled && $_terminal9_history_file != /dev/null && -o history ]]; then
+    _terminal9_legacy_file=${_terminal9_history_file:-$_terminal9_legacy}
+    if [[ $_terminal9_legacy_file != /dev/null ]]; then
+        case $_terminal9_legacy_file in
+            \~/*) _terminal9_legacy_file=$HOME/${_terminal9_legacy_file#\~/} ;;
+            /*) ;;
+            *) _terminal9_legacy_file=$PWD/$_terminal9_legacy_file ;;
+        esac
+        export TERMINAL9_LEGACY_HISTORY_FILE=$_terminal9_legacy_file
+        if [[ -s $_terminal9_legacy_file ]]; then
+            printf '%s\n' 'Terminal9: legacy plaintext history found; authenticate, then run 9history to review and encrypt it.' >&2
+        fi
+    fi
     source "${BASH_SOURCE[0]%/*}/history.bash"
-    _terminal9_history_open "${_terminal9_history_file:-$_terminal9_legacy}"
+    _terminal9_history_open "$_terminal9_legacy_file"
 fi
-unset _terminal9_legacy _terminal9_history_file _terminal9_history_enabled
+unset _terminal9_legacy _terminal9_history_file _terminal9_history_enabled _terminal9_legacy_file
 
 # Respect a line editor already initialized by the user's Bash configuration.
 declare -F ble-attach >/dev/null && return
@@ -84,4 +98,43 @@ blehook PREEXEC+='builtin printf "\e]666;vte.ext.terminal9.editor=0\e\\\\" >&2'
 if [[ ${_terminal9_history_in-} ]]; then
     blehook PREEXEC+='_terminal9_history_sync'
 fi
+
+# Show the selected history index in ble.sh's right prompt, without appending
+# annotation text to the command buffer that Bash will execute.
+_terminal9_history_rps1=$bleopt_prompt_rps1
+function _terminal9_history_position_prompt {
+    local index count
+    ble/history/get-index -v index
+    ble/history/get-count -v count
+    if ((index < count)); then
+        bleopt prompt_rps1="$_terminal9_history_rps1 # history line $((index + 1))"
+    else
+        bleopt prompt_rps1="$_terminal9_history_rps1"
+    fi
+}
+function ble/widget/terminal9/history-prev {
+    local status
+    ble/widget/backward-line history
+    status=$?
+    _terminal9_history_position_prompt
+    return "$status"
+}
+function ble/widget/terminal9/history-next {
+    local status
+    ble/widget/forward-line history
+    status=$?
+    _terminal9_history_position_prompt
+    return "$status"
+}
+for _terminal9_map in emacs vi_imap; do
+    ble-bind -m "$_terminal9_map" -f up '@nomarked terminal9/history-prev'
+    ble-bind -m "$_terminal9_map" -f down '@nomarked terminal9/history-next'
+done
+ble-bind -m emacs -f C-p '@nomarked terminal9/history-prev'
+ble-bind -m emacs -f C-n '@nomarked terminal9/history-next'
+function _terminal9_history_clear_position_prompt {
+    bleopt prompt_rps1="$_terminal9_history_rps1"
+}
+blehook PRECMD+='_terminal9_history_clear_position_prompt'
+
 ble-attach

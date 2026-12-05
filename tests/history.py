@@ -3,6 +3,7 @@
 import hashlib
 import os
 from pathlib import Path
+import runpy
 import shlex
 import subprocess
 import sys
@@ -38,6 +39,19 @@ def helper_env(base):
         "TERMINAL9_SIGNED_POLICY_DIR": str(policy),
         "TERMINAL9_SIGNED_MANIFEST": str(manifest),
     }
+
+
+def append_encrypted_history(home, entry):
+    env = dict(os.environ, XDG_STATE_HOME=str(home / "state"), **helper_env(home))
+    proc = subprocess.Popen([str(BIN), "--history-session"], env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    token = proc.stdout.readline()
+    auth = subprocess.run([HELPER], env=dict(env, SUDO_UID="0"),
+                          input=token, check=False)
+    assert auth.returncode == 0
+    proc.communicate(b"!" + entry + b"\0", timeout=8)
+    assert proc.returncode == 0
 
 
 def read_meta(uid=0):
@@ -79,6 +93,68 @@ def vault_tests(home):
         out, err = p.communicate(payload, timeout=8)
         return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
+    def edit(delete, concurrent=None):
+        p = subprocess.Popen([str(BIN), "--history-edit-session"], env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+        token = p.stdout.readline()
+        helper = subprocess.run([HELPER], env=dict(env, SUDO_UID="0"),
+                                input=token, check=False)
+        assert helper.returncode == 0
+        p.stdin.write(b"!")
+        p.stdin.flush()
+        count = int(p.stdout.readline())
+        snapshot = []
+        for _ in range(count):
+            item = bytearray()
+            while True:
+                c = p.stdout.read(1)
+                assert c
+                if c == b"\0":
+                    break
+                item.extend(c)
+            snapshot.append(bytes(item))
+        if concurrent:
+            assert session(concurrent).returncode == 0
+        p.stdin.write(b"D" + b",".join(str(i).encode() for i in delete) + b"\n")
+        p.stdin.flush()
+        result = p.stdout.readline().decode().strip()
+        p.stdin.close()
+        assert p.wait(timeout=8) in (0, 2)
+        return snapshot, result
+
+    def replace_history(replacement, concurrent=None):
+        p = subprocess.Popen([str(BIN), "--history-edit-session"], env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+        token = p.stdout.readline()
+        helper = subprocess.run([HELPER], env=dict(env, SUDO_UID="0"),
+                                input=token, check=False)
+        assert helper.returncode == 0
+        p.stdin.write(b"!")
+        p.stdin.flush()
+        count = int(p.stdout.readline())
+        snapshot = []
+        for _ in range(count):
+            item = bytearray()
+            while True:
+                c = p.stdout.read(1)
+                assert c
+                if c == b"\0":
+                    break
+                item.extend(c)
+            snapshot.append(bytes(item))
+        if concurrent:
+            assert session(concurrent).returncode == 0
+        payload = b"R" + str(len(replacement)).encode() + b"\n"
+        payload += b"".join(entry + b"\0" for entry in replacement)
+        p.stdin.write(payload)
+        p.stdin.flush()
+        result = p.stdout.readline().decode().strip()
+        p.stdin.close()
+        assert p.wait(timeout=8) in (0, 2)
+        return snapshot, result
+
     a, b = b"private first command", b"multiline\nentry"
     assert session(a, b).returncode == 0
     path = home / "terminal9/history.enc"
@@ -90,12 +166,31 @@ def vault_tests(home):
     with ThreadPoolExecutor(max_workers=5) as pool:
         assert all(r.returncode == 0 for r in pool.map(lambda e: session(e), others))
     assert sorted(session().stdout.split(b"\0")[:-2]) == sorted([a, b, *others])
+    snapshot, result = edit([1], b"arrived while history was open")
+    assert snapshot[:2] == [a, b] and set(snapshot[2:]) == set(others)
+    assert result == "OK"
+    saved = session().stdout.split(b"\0")[:-2]
+    assert b not in saved and a in saved and b"arrived while history was open" in saved
+    assert all(entry in saved for entry in others)
 
     # Secret-like commands execute but do not persist to encrypted history.
     secret = b"export API_TOKEN=abcdEFGH12345678"
     assert session(secret).returncode == 0
     persisted = session().stdout
     assert secret not in persisted and a in persisted
+
+    legacy, imported = b"legacy command", b"legacy multiline\ncommand"
+    snapshot, result = replace_history([
+        legacy, imported, a, b"export API_TOKEN=legacySECRET12345678"])
+    assert snapshot == saved
+    assert result == "OK 1"
+    assert decrypt_vault_blob(path.read_bytes()) == legacy + b"\0" + imported + b"\0" + a + b"\0"
+    before_conflict = session().stdout
+    snapshot, result = replace_history([b"stale replacement"], b"concurrent append")
+    assert snapshot == [legacy, imported, a] and result == "CHANGED"
+    after_conflict = session().stdout
+    assert b"concurrent append\0" in after_conflict
+    assert before_conflict != after_conflict
 
     before = path.read_bytes()
     old_id, _ = read_meta()
@@ -157,13 +252,14 @@ exec env SUDO_UID=0 "$5"
     (shell / "history.bash").write_text((ROOT / "shell/history.bash").read_text()
                                        .replace("/usr/bin/sudo", shlex.quote(str(sudo)))
                                        .replace("/usr/libexec/terminal9-network/history-helper", str(HELPER)))
-    (home / ".bashrc").write_text("PS1='T9> '\nHISTCONTROL=ignorespace\n")
+    (home / ".bashrc").write_text("PS1='T9> '\nHISTCONTROL=ignoreboth\n")
     legacy = b"printf legacy-ok > old.result\n"
     (home / ".bash_history").write_bytes(legacy)
     env = dict(os.environ, HOME=str(home), TERM="xterm-256color", TERMINAL9_HISTORY_BIN=str(BIN),
                XDG_STATE_HOME=str(home/"state"), XDG_CACHE_HOME=str(home/"cache"),
                XDG_CONFIG_HOME=str(home/"config"), **signed)
     env.pop("HISTFILE", None)
+    append_encrypted_history(home, legacy.rstrip(b"\n"))
 
     def launch():
         child = pexpect.spawn("/bin/bash", ["--rcfile", str(shell/"terminal9.bashrc"), "-i"],
@@ -174,13 +270,25 @@ exec env SUDO_UID=0 "$5"
 
     child = launch()
     try:
-        child.send(b"\x1b[A\r")
-        wait(lambda: (home/"old.result").exists())
+        child.send(b"\x1b[A")
+        child.expect_exact(b"# history line 2")
+        child.send(b"\x03")
+        child.expect_exact(b"T9> ")
+        child.sendline(b" builtin history > initial.result")
+        wait(lambda: (home/"initial.result").exists())
+        assert (home/"initial.result").read_bytes().count(b"legacy-ok") == 2
         child.sendline(b"printf encrypted-marker >> recalled.result")
         wait(lambda: (home/"recalled.result").exists())
         child.sendline(b"export API_TOKEN=ABCD1234EFGH5678")
         child.expect_exact(b"was not saved to encrypted history")
         time.sleep(.3)
+        child.sendline(b" builtin history > secret.result")
+        wait(lambda: (home/"secret.result").exists())
+        assert b"API_TOKEN=ABCD1234EFGH5678" not in (home/"secret.result").read_bytes()
+        child.send(b"\x1b[A")
+        child.expect_exact(b"# history line 3")
+        child.send(b"\x03")
+        child.expect_exact(b"T9> ")
     finally:
         child.close(force=True)
     vault = home/"state/terminal9/history.enc"
@@ -193,7 +301,12 @@ exec env SUDO_UID=0 "$5"
         wait(lambda: (home/"persisted.result").exists())
         persisted = (home/"persisted.result").read_bytes()
         assert b"encrypted-marker" in persisted and b"API_TOKEN=ABCD1234EFGH5678" not in persisted
-        child.send(b"\x1b[A\r")
+        line_numbers = [int(line.split()[0]) for line in persisted.splitlines()
+                        if line.split() and line.split()[0].isdigit()]
+        assert line_numbers
+        child.send(b"\x1b[A")
+        child.expect_exact(f"# history line {max(line_numbers)}".encode())
+        child.send(b"\r")
         wait(lambda: (home/"recalled.result").read_bytes() == b"encrypted-marker"*2)
         # Accept only the next suggested character ('r') with Right Arrow.
         child.send(b"printf encrypted-marker >> ")
@@ -211,7 +324,7 @@ exec env SUDO_UID=0 "$5"
         child.sendline(b" builtin history > denied.result")
         wait(lambda: (home/"denied.result").exists())
         denied = (home/"denied.result").read_bytes()
-        assert b"legacy-ok" not in denied and b"encrypted-marker" not in denied
+        assert b"legacy-ok" in denied and b"encrypted-marker" not in denied
     finally:
         child.close(force=True)
     assert vault.read_bytes() == before and (home/".bash_history").read_bytes() == legacy
@@ -222,7 +335,7 @@ exec env SUDO_UID=0 "$5"
         child.sendline(b" builtin history > passwordless.result")
         wait(lambda: (home/"passwordless.result").exists())
         text = (home/"passwordless.result").read_bytes()
-        assert b"legacy-ok" not in text and b"encrypted-marker" not in text
+        assert b"legacy-ok" in text and b"encrypted-marker" not in text
     finally:
         child.close(force=True)
     assert (home/"auth.calls").read_bytes().count(b"auth\n") == 3
@@ -236,17 +349,170 @@ exec env SUDO_UID=0 "$5"
         child.send(b"\x1b")
         child.expect_exact(b"T9> ")
         time.sleep(.3)
+        child.sendline(b"printf memory-only-marker >> memory-only.result")
+        wait(lambda: (home/"memory-only.result").exists())
         child.sendline(b" builtin history > esc.result; stty -a > tty.result")
         wait(lambda: (home/"tty.result").exists() and (home/"tty.result").stat().st_size)
-        assert b"legacy-ok" not in (home/"esc.result").read_bytes()
+        assert b"legacy-ok" in (home/"esc.result").read_bytes()
+        assert b"memory-only-marker" in (home/"esc.result").read_bytes()
         assert b"encrypted-marker" not in (home/"esc.result").read_bytes()
         assert b"intr = ^C;" in (home/"tty.result").read_bytes()
     finally:
         child.close(force=True)
     assert vault.read_bytes() == before
     print("PASS: pressing Esc cancels without Enter and restores the tty interrupt key")
-    print("PASS: authentication requested per session; legacy recall, restart recall, one-character "
-          "history completion, secret redaction, and denied-session isolation")
+    print("PASS: authentication requested per session; authenticated scroll includes legacy history, "
+          "memory-only sessions do not, and restart recall, completion, redaction, and isolation work")
+
+
+def legacy_import_tests(home):
+    home.mkdir(parents=True, exist_ok=True)
+    legacy_file = home / ".bash_history"
+    legacy_file.write_text(
+        "#1700000000\nprintf legacy-one\n"
+        "#1700000001\nprintf legacy-two\n",
+        encoding="utf-8")
+    namespace = runpy.run_path(str(ROOT / "shell/9history"))
+    entries, metadata = namespace["read_legacy_history"](str(legacy_file))
+    assert entries == [b"printf legacy-one", b"printf legacy-two"]
+    assert metadata and metadata["size"] > 0
+    assert namespace["clear_legacy_history"](metadata)
+    assert legacy_file.read_bytes() == b""
+    legacy_file.write_bytes(b"printf changed\n")
+    _, metadata = namespace["read_legacy_history"](str(legacy_file))
+    legacy_file.write_bytes(b"printf newer\n")
+    assert not namespace["clear_legacy_history"](metadata)
+    print("PASS: legacy history is parsed, migration clearing is confirmed and race-checked")
+
+
+def legacy_cli_tests(home):
+    home.mkdir(parents=True, exist_ok=True)
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    sudo = bin_dir / "sudo"
+    sudo.write_text('''#!/bin/sh
+case "$1" in
+    -K) exit 0 ;;
+    -kn) exit 1 ;;
+esac
+for arg do helper=$arg; done
+exec env SUDO_UID=0 "$helper"
+''', encoding="utf-8")
+    sudo.chmod(0o700)
+    legacy_file = home / ".bash_history"
+    legacy_file.write_text(
+        "#1700000000\nprintf keep-legacy\n"
+        "#1700000001\nprintf delete-legacy\n",
+        encoding="utf-8")
+    append_encrypted_history(home, b"printf keep-legacy")
+    cli = home / "9history"
+    cli.write_text((ROOT / "shell/9history").read_text(encoding="utf-8").replace(
+        'HELPER = "/usr/libexec/terminal9-network/history-helper"',
+        f'HELPER = "{HELPER}"'), encoding="utf-8")
+    cli.chmod(0o700)
+    env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}:{os.environ['PATH']}",
+               TERM="xterm-256color", TERMINAL9_HISTORY_BIN=str(BIN),
+               TERMINAL9_HISTORY_SESSION_ACTIVE="1",
+               TERMINAL9_LEGACY_HISTORY_FILE=str(legacy_file),
+               XDG_STATE_HOME=str(home / "state"), **helper_env(home))
+    child = pexpect.spawn(str(cli), env=env, cwd=home, timeout=10, encoding=None)
+    child.setwinsize(24, 120)
+    try:
+        child.expect_exact(b"1 [legacy]")
+        child.expect_exact(b"2 [legacy]")
+        child.expect_exact(b"3 [encrypted]")
+        child.send(b"\x1bOA")
+        time.sleep(.1)
+        child.send(b"d")
+        time.sleep(.1)
+        child.send(b"s")
+        time.sleep(.1)
+        child.send(b"y")
+        child.expect_exact(b"Legacy history encrypted and plaintext file cleared.")
+        child.expect(pexpect.EOF)
+    finally:
+        child.close(force=True)
+    assert legacy_file.read_bytes() == b""
+    state = home / "state/terminal9/history.enc"
+    assert decrypt_vault_blob(state.read_bytes()) == b"printf keep-legacy\0printf keep-legacy\0"
+    print("PASS: 9history deletes a selected legacy entry and migrates survivors encrypted")
+
+
+def clear_all_cli_tests(home):
+    home.mkdir(parents=True, exist_ok=True)
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    sudo = bin_dir / "sudo"
+    sudo.write_text('''#!/bin/sh
+case "$1" in
+    -K) exit 0 ;;
+    -kn) exit 1 ;;
+esac
+for arg do helper=$arg; done
+exec env SUDO_UID=0 "$helper"
+''', encoding="utf-8")
+    sudo.chmod(0o700)
+    legacy_file = home / ".bash_history"
+    legacy_file.write_text("printf legacy-one\nprintf legacy-two\n", encoding="utf-8")
+    append_encrypted_history(home, b"printf encrypted-entry")
+    cli = home / "9history"
+    cli.write_text((ROOT / "shell/9history").read_text(encoding="utf-8").replace(
+        'HELPER = "/usr/libexec/terminal9-network/history-helper"',
+        f'HELPER = "{HELPER}"'), encoding="utf-8")
+    cli.chmod(0o700)
+    env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}:{os.environ['PATH']}",
+               TERM="xterm-256color", TERMINAL9_HISTORY_BIN=str(BIN),
+               TERMINAL9_HISTORY_SESSION_ACTIVE="1",
+               TERMINAL9_LEGACY_HISTORY_FILE=str(legacy_file),
+               XDG_STATE_HOME=str(home / "state"), **helper_env(home))
+    child = pexpect.spawn(str(cli), env=env, cwd=home, timeout=10, encoding=None)
+    child.setwinsize(24, 120)
+    try:
+        child.expect_exact(b"3 [encrypted]")
+        child.send(b"c")
+        time.sleep(.1)
+        child.send(b"y")
+        child.expect_exact(b"All history cleared; legacy plaintext file cleared.")
+        child.expect(pexpect.EOF)
+    finally:
+        child.close(force=True)
+    assert legacy_file.read_bytes() == b""
+    assert not (home / "state/terminal9/history.enc").exists()
+    print("PASS: 9history clear-all confirmation removes encrypted and legacy history")
+
+
+def history_indicator_tests(home):
+    home.mkdir(parents=True, exist_ok=True)
+    for name in ("config", "cache", "state"):
+        (home / name).mkdir()
+    (home / ".bashrc").write_text(
+        "HISTFILE=/dev/null\n"
+        "PS1='T9> '\n"
+        "history -s 'printf indicator-ok'\n",
+        encoding="utf-8")
+    env = dict(os.environ, HOME=str(home), TERM="xterm-256color",
+               XDG_CONFIG_HOME=str(home / "config"),
+               XDG_CACHE_HOME=str(home / "cache"),
+               XDG_STATE_HOME=str(home / "state"))
+    env.pop("HISTFILE", None)
+    child = pexpect.spawn("/bin/bash", ["--rcfile", str(ROOT / "shell/terminal9.bashrc"), "-i"],
+                          env=env, cwd=home, timeout=8, encoding=None)
+    child.setwinsize(24, 100)
+    try:
+        child.expect_exact(b"T9> ")
+        child.send(b"\x1b[A")
+        child.expect_exact(b"# history line 1")
+        child.send(b"\r")
+        child.expect_exact(b"indicator-ok")
+        child.expect_exact(b"T9> ")
+        child.sendline(b'history > "$HOME/history-list"')
+        child.expect_exact(b"T9> ")
+        saved = (home / "history-list").read_text(encoding="utf-8")
+        assert "printf indicator-ok" in saved
+        assert "# history line 1" not in saved
+    finally:
+        child.close(force=True)
+    print("PASS: history position annotation is visible while recalling and never enters saved commands")
 
 
 def signed_toggle_tests(home):
@@ -270,6 +536,11 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         vault_tests(root / "vault")
+        legacy_import_tests(root / "legacy")
+        legacy_cli_tests(root / "legacy-cli")
+        clear_all_cli_tests(root / "clear-all")
         signed_toggle_tests(root / "signed")
         (root / "editor").mkdir()
         editor_tests(root / "editor")
+        (root / "history-indicator").mkdir()
+        history_indicator_tests(root / "history-indicator")

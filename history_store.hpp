@@ -14,9 +14,13 @@
 #include <arpa/inet.h>
 #include <sys/random.h>
 #include <array>
+#include <algorithm>
 #include <cctype>
 #include <regex>
+#include <set>
+#include <sstream>
 #include <stdexcept>
+#include <vector>
 
 namespace history_store {
 struct Fd {
@@ -138,8 +142,201 @@ inline int update(int worker, bool append, const std::string &entry, bool *block
         return 1;
     }
 }
+
+inline std::string read_history_locked(int worker, int dir)
+{
+    constexpr size_t limit = 16 * 1024 * 1024;
+    std::string ciphertext, history;
+    try {
+        const int safe = O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+        int vault = openat(dir, "history.enc", safe | O_RDONLY);
+        require(vault >= 0 || errno == ENOENT);
+        if (vault >= 0) {
+            Fd file(vault);
+            check(file.n);
+            ciphertext = read_all(file.n, limit + 32);
+            transform(worker, ciphertext, history, false);
+            require(history.size() <= limit &&
+                    (history.empty() || history.back() == '\0'));
+        }
+        secure_clear(ciphertext);
+        return history;
+    } catch (...) {
+        secure_clear(ciphertext);
+        secure_clear(history);
+        throw;
+    }
+}
+
+inline std::vector<std::string> history_entries(const std::string &history)
+{
+    std::vector<std::string> entries;
+    size_t pos = 0;
+    while (pos < history.size()) {
+        size_t end = history.find('\0', pos);
+        require(end != std::string::npos && end > pos);
+        entries.emplace_back(history, pos, end - pos);
+        pos = end + 1;
+    }
+    return entries;
+}
+
+inline std::string load_history(int worker)
+{
+    g_autofree char *path = g_build_filename(g_get_user_state_dir(), "terminal9", nullptr);
+    require(g_mkdir_with_parents(path, 0700) == 0);
+    Fd dir(open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
+    check(dir.n, true);
+    const int safe = O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+    Fd lock(openat(dir.n, "history.lock", safe | O_RDWR | O_CREAT, 0600));
+    check(lock.n);
+    require(flock(lock.n, LOCK_EX) == 0);
+    return read_history_locked(worker, dir.n);
+}
+
+// Apply deletions to the latest vault only if the user's snapshot is still a
+// prefix. Concurrently appended commands are preserved; unexpected rewrites
+// or history-window truncation abort instead of deleting the wrong entries.
+inline int delete_history_entries(int worker,
+                                  const std::vector<std::string> &snapshot,
+                                  const std::set<size_t> &removed)
+{
+    constexpr size_t limit = 16 * 1024 * 1024;
+    if (removed.empty()) return 0;
+    for (size_t index : removed)
+        require(index < snapshot.size());
+    g_autofree char *path = g_build_filename(g_get_user_state_dir(), "terminal9", nullptr);
+    require(g_mkdir_with_parents(path, 0700) == 0);
+    Fd dir(open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
+    check(dir.n, true);
+    const int safe = O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+    Fd lock(openat(dir.n, "history.lock", safe | O_RDWR | O_CREAT, 0600));
+    check(lock.n);
+    require(flock(lock.n, LOCK_EX) == 0);
+
+    std::string current;
+    std::vector<std::string> entries;
+    std::string plaintext, ciphertext;
+    auto wipe = [&]() {
+        secure_clear(current);
+        secure_clear(plaintext);
+        secure_clear(ciphertext);
+        for (auto &entry : entries) secure_clear(entry);
+    };
+    try {
+        current = read_history_locked(worker, dir.n);
+        entries = history_entries(current);
+        if (entries.size() < snapshot.size() ||
+            !std::equal(snapshot.begin(), snapshot.end(), entries.begin())) {
+            wipe();
+            return 1;
+        }
+        for (size_t i = 0; i < entries.size(); ++i)
+            if (!removed.count(i)) {
+                plaintext += entries[i];
+                plaintext.push_back('\0');
+            }
+        require(plaintext.size() <= limit);
+        if (plaintext.empty()) {
+            if (unlinkat(dir.n, "history.enc", 0) != 0 && errno != ENOENT)
+                throw std::runtime_error("history unlink failed");
+            require(fsync(dir.n) == 0);
+            wipe();
+            return 0;
+        }
+        transform(worker, plaintext, ciphertext, true);
+        g_autofree gchar *tmp = g_build_filename(path, "history.tmp.XXXXXX", nullptr);
+        Fd out(g_mkstemp_full(tmp, O_WRONLY | O_CLOEXEC, 0600));
+        try {
+            write_all(out.n, ciphertext);
+            require(fsync(out.n) == 0 &&
+                    renameat(AT_FDCWD, tmp, dir.n, "history.enc") == 0);
+            require(fsync(dir.n) == 0);
+        } catch (...) {
+            unlink(tmp);
+            throw;
+        }
+        wipe();
+        return 0;
+    } catch (...) {
+        wipe();
+        throw;
+    }
+}
+
+// Replace the vault only when it still matches the exact snapshot shown to
+// the user. This supports importing legacy history without losing concurrent
+// updates from another pane.
+inline int replace_history_entries(int worker,
+                                   const std::vector<std::string> &snapshot,
+                                   const std::vector<std::string> &replacement,
+                                   size_t &filtered)
+{
+    constexpr size_t limit = 16 * 1024 * 1024;
+    filtered = 0;
+    g_autofree char *path = g_build_filename(g_get_user_state_dir(), "terminal9", nullptr);
+    require(g_mkdir_with_parents(path, 0700) == 0);
+    Fd dir(open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
+    check(dir.n, true);
+    const int safe = O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+    Fd lock(openat(dir.n, "history.lock", safe | O_RDWR | O_CREAT, 0600));
+    check(lock.n);
+    require(flock(lock.n, LOCK_EX) == 0);
+
+    std::string current, plaintext, ciphertext;
+    std::vector<std::string> entries;
+    auto wipe = [&]() {
+        secure_clear(current);
+        secure_clear(plaintext);
+        secure_clear(ciphertext);
+        for (auto &entry : entries) secure_clear(entry);
+    };
+    try {
+        current = read_history_locked(worker, dir.n);
+        entries = history_entries(current);
+        if (entries != snapshot) {
+            wipe();
+            return 1;
+        }
+        for (const auto &entry : replacement) {
+            if (looks_secret(entry)) {
+                ++filtered;
+                continue;
+            }
+            require(!entry.empty() && entry.find('\0') == std::string::npos);
+            require(plaintext.size() + entry.size() + 1 <= limit);
+            plaintext += entry;
+            plaintext.push_back('\0');
+        }
+        if (plaintext.empty()) {
+            if (unlinkat(dir.n, "history.enc", 0) != 0 && errno != ENOENT)
+                throw std::runtime_error("history unlink failed");
+            require(fsync(dir.n) == 0);
+            wipe();
+            return 0;
+        }
+        transform(worker, plaintext, ciphertext, true);
+        g_autofree gchar *tmp = g_build_filename(path, "history.tmp.XXXXXX", nullptr);
+        Fd out(g_mkstemp_full(tmp, O_WRONLY | O_CLOEXEC, 0600));
+        try {
+            write_all(out.n, ciphertext);
+            require(fsync(out.n) == 0 &&
+                    renameat(AT_FDCWD, tmp, dir.n, "history.enc") == 0);
+            require(fsync(dir.n) == 0);
+        } catch (...) {
+            unlink(tmp);
+            throw;
+        }
+        wipe();
+        return 0;
+    } catch (...) {
+        wipe();
+        throw;
+    }
+}
+
 // Files stay user-owned; the authenticated root worker performs only crypto.
-inline int session() {
+inline int session(bool manage = false) {
     try {
         // The coprocess shares the pane's foreground process group, so tty
         // signals (Ctrl+C, Ctrl+\) would otherwise kill it and silently stop
@@ -164,6 +361,93 @@ inline int session() {
         Fd worker(accept4(listener.n, nullptr, nullptr, SOCK_CLOEXEC));
         ucred peer{}; socklen_t n=sizeof peer;
         require(getsockopt(worker.n,SOL_SOCKET,SO_PEERCRED,&peer,&n)==0 && peer.uid==0);
+        if (manage) {
+            std::string history = load_history(worker.n);
+            auto entries = history_entries(history);
+            write_all(STDOUT_FILENO, std::to_string(entries.size()) + "\n");
+            for (const auto &entry : entries)
+                write_all(STDOUT_FILENO, entry + std::string(1, '\0'));
+            secure_clear(history);
+
+            int action = getchar();
+            if (action == 'Q') {
+                for (auto &entry : entries) secure_clear(entry);
+                return 0;
+            }
+            if (action != 'D' && action != 'R') {
+                for (auto &entry : entries) secure_clear(entry);
+                return 1;
+            }
+            if (action == 'R') {
+                std::string count_text;
+                for (int c; (c = getchar()) != EOF && c != '\n';) {
+                    require(count_text.size() < 16);
+                    count_text.push_back(static_cast<char>(c));
+                }
+                require(!count_text.empty() &&
+                        std::all_of(count_text.begin(), count_text.end(), [](unsigned char c) {
+                            return std::isdigit(c);
+                        }));
+                size_t used = 0;
+                size_t count = std::stoull(count_text, &used);
+                require(used == count_text.size() && count <= 100000);
+                std::vector<std::string> replacement;
+                replacement.reserve(count);
+                size_t total = 0;
+                for (size_t i = 0; i < count; ++i) {
+                    std::string entry;
+                    bool terminated = false;
+                    for (int c; (c = getchar()) != EOF;) {
+                        if (c == '\0') {
+                            terminated = true;
+                            break;
+                        }
+                        require(entry.size() < 1024 * 1024);
+                        entry.push_back(static_cast<char>(c));
+                    }
+                    require(terminated && !entry.empty());
+                    total += entry.size() + 1;
+                    require(total <= 16 * 1024 * 1024);
+                    replacement.emplace_back(std::move(entry));
+                }
+                size_t filtered = 0;
+                int result = replace_history_entries(worker.n, entries, replacement, filtered);
+                for (auto &entry : entries) secure_clear(entry);
+                for (auto &entry : replacement) secure_clear(entry);
+                if (result == 0) {
+                    write_all(STDOUT_FILENO, "OK " + std::to_string(filtered) + "\n");
+                    return 0;
+                }
+                write_all(STDOUT_FILENO, "CHANGED\n");
+                return 2;
+            }
+            std::string indices_text;
+            for (int c; (c = getchar()) != EOF && c != '\n';) {
+                require(indices_text.size() < 1024 * 1024);
+                indices_text.push_back(static_cast<char>(c));
+            }
+            std::set<size_t> removed;
+            std::istringstream input(indices_text);
+            std::string item;
+            while (std::getline(input, item, ',')) {
+                require(!item.empty() &&
+                        std::all_of(item.begin(), item.end(), [](unsigned char c) {
+                            return std::isdigit(c);
+                        }));
+                size_t used = 0;
+                auto index = std::stoull(item, &used);
+                require(used == item.size() && removed.insert(index).second);
+            }
+            int result = delete_history_entries(worker.n, entries, removed);
+            for (auto &entry : entries) secure_clear(entry);
+            if (result == 0) {
+                write_all(STDOUT_FILENO, "OK\n");
+                return 0;
+            }
+            write_all(STDOUT_FILENO,
+                      "CHANGED\n");
+            return 2;
+        }
         if (update(worker.n, false, {})) return 1;
         write_all(STDOUT_FILENO, std::string(1, '\0')); // end of initial entries
         std::string entry;
@@ -176,9 +460,11 @@ inline int session() {
                 if (!entry.empty() && update(worker.n, true, entry, &blocked)) return 1;
                 if (blocked) {
                     fputs("Terminal9: command looked like a secret and was not saved to encrypted history.\n", stderr);
+                    write_all(STDOUT_FILENO, std::string("S\0", 2));
+                } else {
+                    write_all(STDOUT_FILENO, std::string(1, '\0')); // committed
                 }
                 secure_clear(entry);
-                write_all(STDOUT_FILENO, std::string(1, '\0')); // committed
             }
         }
         secure_clear(entry);

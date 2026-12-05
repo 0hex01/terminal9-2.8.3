@@ -13,7 +13,7 @@ integration, and the privileged network broker, and declares its own
 dependencies:
 
 ```sh
-sudo apt install ./terminal9_2.6_amd64.deb
+sudo apt install ./terminal9_2.7_amd64.deb
 ```
 
 That single command installs everything and activates the network broker
@@ -72,6 +72,7 @@ grants.
 | `9netns` | Move pane into its own network namespace (pasta); `127.0.0.1` becomes pane-local |
 | `9netns off` | Return the pane to the host network |
 | `9gui <cmd>` | Run a program outside the pane's network cgroup (systemd user scope) so GUI apps and the local servers they spawn can accept inbound connections |
+| `9history` | Browse encrypted and legacy history; mark entries with `d`, save deletions or migration with `s`, or quit with `q` |
 | `9sandbox` | Replace the pane with an offline bubblewrap sandbox (private namespaces, workspace-backed `/work`) |
 | `9save` | Name and keep the current sandbox's workspace |
 | `9open` | Reopen a saved sandbox in this pane |
@@ -82,6 +83,24 @@ grants.
 | `terminal9-networkctl status` | Show approval mode for this pane (no password) |
 | `terminal9-networkctl disable` | Stop prompts in this pane only (sudo) |
 | `terminal9-networkctl enable` | Require approval again, clearing prior grants (sudo) |
+
+Run `9history` in a Terminal9 pane to browse the encrypted saved-command
+history. Use Up/Down or Page Up/Page Down to scroll, `d` to mark the selected
+entry, `u` to undo the last mark, `s` to review and confirm changes, `c` then
+`y` to clear all history, or `q` to quit without saving. The command requests
+the history unlock password.
+Already-open shells keep their in-memory history; deleted entries disappear
+from newly opened panes. Existing legacy history is shown as `[legacy]`.
+Saving confirms a migration into the encrypted vault, then clears the plaintext
+history file only if it has not changed since it was read. Secret-like entries
+are excluded from persistence and removed from the authenticated pane's recall
+list. Authenticated panes load legacy entries in the same order shown by
+`9history`. On Esc, memory-only panes load safe legacy history into RAM only;
+the encrypted vault stays locked and new commands are not saved. The legacy
+source remains plaintext on disk until you confirm migration. Open a new pane
+after deleting or migrating entries to refresh its line numbers.
+While recalling commands with Up/Down, the right side of the input line shows
+a display-only `# history line N` annotation; it is not added to the command.
 
 The same moves are available under the **Terminal** menu. See
 [NETWORK.md](NETWORK.md) for the security model, boundaries, and
@@ -141,7 +160,7 @@ sudo apt install build-essential pkg-config libgtk-3-dev libvte-2.91-dev \
   nftables iproute2 passt libcap2-bin sudo bubblewrap python3-cryptography
 make
 ./terminal9
-make package   # builds terminal9_2.6_amd64.deb
+make package   # builds terminal9_2.7_amd64.deb
 ```
 
 For source installs that need the network broker without the deb, run

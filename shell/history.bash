@@ -21,7 +21,7 @@ _terminal9_history_key() {
 
 _terminal9_history_sync() {
     [[ ${_terminal9_history_in-} && -o history ]] || return 0
-    local last cmd ack
+    local last cmd ack event_number
     # The history number and entry come from Bash, after HISTIGNORE/HISTCONTROL.
     # A sentinel preserves trailing newlines through command substitution.
     last=$(HISTTIMEFORMAT= builtin history 1; printf .)
@@ -35,8 +35,49 @@ _terminal9_history_sync() {
        ! IFS= read -r -d '' -u "$_terminal9_history_out" ack; then
         printf '%s\n' 'Terminal9: history saving stopped; this shell will not write plaintext.' >&2
         unset _terminal9_history_in
+        unset TERMINAL9_HISTORY_SESSION_ACTIVE
+    elif [[ $ack == S ]] &&
+         [[ $last =~ ^[[:blank:]]*([0-9]+)[\*\ ][[:blank:]] ]]; then
+        event_number=${BASH_REMATCH[1]}
+        history -d "$event_number"
+        _terminal9_history_last=$(HISTTIMEFORMAT= builtin history 1; printf .)
+        _terminal9_history_last=${_terminal9_history_last%$'\n.'}
     fi
     return 0
+}
+
+_terminal9_history_load() {
+    local legacy=$1 entry last history_size history_count=0 target
+    local had_histcontrol=${HISTCONTROL+x} old_histcontrol=${HISTCONTROL-}
+    local had_histignore=${HISTIGNORE+x} old_histignore=${HISTIGNORE-}
+    shift
+    history_size=${HISTSIZE:-500}
+    HISTSIZE=-1 HISTCONTROL= HISTIGNORE=
+    builtin history -c
+    if [[ -f $legacy && -r $legacy && ! -L $legacy && -O $legacy ]]; then
+        local legacy_stat legacy_links legacy_size
+        legacy_stat=$(/usr/bin/stat -c '%h %s' -- "$legacy" 2>/dev/null)
+        read -r legacy_links legacy_size <<< "$legacy_stat"
+        if [[ $legacy_links == 1 && $legacy_size =~ ^[0-9]+$ ]] &&
+           ((legacy_size <= 16777216)); then
+            builtin history -r "$legacy"
+        fi
+    fi
+    for entry in "$@"; do
+        [[ $entry ]] && builtin history -s -- "$entry"
+    done
+    last=$(HISTTIMEFORMAT= builtin history 1; printf .)
+    last=${last%$'\n.'}
+    if [[ $last =~ ^[[:blank:]]*([0-9]+)[*[:blank:]]+[[:blank:]] ]]; then
+        history_count=${BASH_REMATCH[1]}
+    fi
+    target=$((history_count + 10000))
+    if [[ $history_size =~ ^[0-9]+$ ]] && ((history_size < target)); then
+        history_size=$target
+    fi
+    HISTSIZE=$history_size
+    if [[ $had_histcontrol ]]; then HISTCONTROL=$old_histcontrol; else unset HISTCONTROL; fi
+    if [[ $had_histignore ]]; then HISTIGNORE=$old_histignore; else unset HISTIGNORE; fi
 }
 
 _terminal9_history_open() {
@@ -50,19 +91,21 @@ _terminal9_history_open() {
     if ! IFS= read -ru "$_terminal9_history_out" token || ! _terminal9_history_key "$token" ||
        ! printf '!' >&"$_terminal9_history_in"; then
         unset token
-        exec {_terminal9_history_in}>&-
+        exec {_terminal9_history_in}>&- {_terminal9_history_out}<&-
         unset _terminal9_history_in _terminal9_history_out
+        _terminal9_history_load "$legacy"
+        printf '%s\n' 'Terminal9: memory-only session; legacy history is RAM-only if available, encrypted history remains locked, and new commands will not be saved.' >&2
         return 0
     fi
     unset token
     local -a saved=()
     while IFS= read -r -d '' -u "$_terminal9_history_out" entry; do
         if [[ $entry ]]; then saved+=("$entry"); continue; fi
-        if [[ -f $legacy && -r $legacy ]]; then builtin history -r "$legacy"; fi
-        for entry in "${saved[@]}"; do builtin history -s -- "$entry"; done
+        _terminal9_history_load "$legacy" "${saved[@]}"
         _terminal9_history_last=$(HISTTIMEFORMAT= builtin history 1; printf .)
         _terminal9_history_last=${_terminal9_history_last%$'\n.'}
         PROMPT_COMMAND+=('_terminal9_history_sync')
+        export TERMINAL9_HISTORY_SESSION_ACTIVE=1
         return 0
     done
     exec {_terminal9_history_out}<&- {_terminal9_history_in}>&-

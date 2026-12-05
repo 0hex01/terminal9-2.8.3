@@ -31,10 +31,17 @@ session. A passwordless sudo rule is not accepted. `HISTFILE=/dev/null` in your
 `.bashrc` disables persistence and the unlock prompt.
 
 After authentication, Up Arrow and the bundled editor's history suggestions
-work in the usual way. Existing Bash history is read **as your user**, not as
-root. Terminal9 leaves its original file and permissions untouched; other Bash
-sessions and applications can still read it if its permissions allow. A custom
-shell or user startup script that manages its own history is outside this policy.
+work in the usual way. Legacy history is loaded into authenticated panes in
+the same order shown by `9history`, but is not written back to the legacy file.
+After Esc cancels authentication, safe legacy entries are loaded into RAM only;
+the encrypted vault stays locked and the pane saves no new commands.
+`9history` can review legacy rows as `[legacy]` and, after explicit
+confirmation, encrypt remaining entries into the vault before truncating the
+unchanged source file. The truncation is best-effort and cannot guarantee
+physical erasure from SSDs, snapshots, backups, or other copies. Until you
+confirm migration, the old file remains plaintext and other Bash sessions or
+applications may still read it. A custom shell or startup script that manages
+its own history is outside this policy.
 
 Terminal9 writes new commands to `$XDG_STATE_HOME/terminal9/history.enc`
 (`~/.local/state/terminal9/history.enc` by default) using AES-256-GCM. Each save
@@ -58,9 +65,9 @@ running session, command logging, unencrypted swap, or hibernation images.
 
 To reduce accidental leaks, Terminal9 does not persist commands that look like
 secrets (for example API tokens, password assignments, bearer auth headers,
-private key blocks, and common secret-related CLI flags). The command still runs
-in the current shell, but Terminal9 prints a warning and skips saving that entry
-to encrypted history.
+private key blocks, and common secret-related CLI flags). The command still
+runs, but Terminal9 prints a warning, skips saving it, and removes it from that
+authenticated pane's recall list.
 
 Signed-artifact enforcement is enabled by default. Before unlocking history, the
 root helper checks its own hash against

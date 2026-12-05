@@ -20,6 +20,7 @@ install: terminal9
 	for name in 9private 9clear 9sandbox 9netns 9sandbox-net 9save 9open 9delete; do install -Dm755 network/pane-command "$(DESTDIR)$(PREFIX)/bin/$$name"; done
 	install -Dm755 shell/9paste "$(DESTDIR)$(PREFIX)/bin/9paste"
 	install -Dm755 shell/9gui "$(DESTDIR)$(PREFIX)/bin/9gui"
+	install -Dm755 shell/9history "$(DESTDIR)$(PREFIX)/bin/9history"
 	install -Dm755 shell/9help "$(DESTDIR)$(PREFIX)/bin/9help"
 	install -Dm755 shell/9signed-on "$(DESTDIR)$(PREFIX)/bin/9signed-on"
 	install -Dm755 shell/9signed-off "$(DESTDIR)$(PREFIX)/bin/9signed-off"

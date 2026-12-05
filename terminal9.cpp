@@ -2383,7 +2383,7 @@ static void about_dialog()
 {
     gtk_show_about_dialog(GTK_WINDOW(app.window),
                           "program-name", "terminal9",
-                          "version", "2.6",
+                          "version", "2.7",
                           "comments", "A VTE-based terminal emulator",
                           nullptr);
 }
@@ -2609,6 +2609,8 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--history-session"))
         return history_store::session();
+    if (argc == 2 && !strcmp(argv[1], "--history-edit-session"))
+        return history_store::session(true);
     // detach into the background: running `terminal9` opens a window and
     // immediately returns the caller's prompt. The detached child lives in
     // its own session, so the controlling terminal's signals (SIGHUP when

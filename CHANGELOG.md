@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.7
+
+- Add `9history`, an interactive browser for saved encrypted command history.
+  Mark individual entries for deletion, review changes, then explicitly save.
+  Concurrently appended commands are preserved; unexpected history changes
+  abort the deletion instead of risking the wrong entries.
+- When browsing command history with Up/Down, show a display-only
+  `# history line N` annotation at the right side of the input line. It never
+  becomes part of the command buffer. Authenticated panes use the same
+  legacy-then-encrypted order as `9history`.
+- `9history` now includes legacy Bash history. Saving explicitly migrates
+  remaining non-secret entries to the encrypted vault before truncating the
+  unchanged plaintext source. Memory-only sessions load safe legacy entries in
+  RAM only and never save new commands;
+  open a new pane after edits to refresh its line numbers.
+- Keep Bash `HISTCONTROL`/`HISTIGNORE` filters from collapsing or hiding stored
+  entries during startup, so scroll indices match the `9history` list. Add a
+  confirmed clear-all action to `9history`.
+
 ## 2.6
 
 - Startup splash: the Terminal9 logo is shown centered over the first pane for five seconds when a window opens. Input passes through it. The image ships as /usr/share/terminal9/terminal9_shell_logo.png; if it is missing the splash is skipped.
