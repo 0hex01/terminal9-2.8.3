@@ -47,6 +47,9 @@ Commands
                      127.0.0.1 becomes pane-local, destinations need approval
   9netns off         Return this pane to the host network (regular pane);
                      127.0.0.1 is the host loopback again
+  9gui <cmd>         Run a program outside the pane's network cgroup so it
+                     can accept inbound connections like a desktop app
+                     (e.g. 9gui mixer, 9gui vlc)
   9sandbox-net on    Request network access in the sandbox (sudo approval)
   9sandbox-net off   Immediately block sandbox network traffic again
   9sandbox-net status   Show off, pending, or on (destination approvals apply)

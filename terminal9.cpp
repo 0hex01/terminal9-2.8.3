@@ -533,18 +533,28 @@ static gboolean pane_pty_is_raw(VteTerminal *term)
 static void terminal9_paste_text(GtkWidget *widget, const char *text)
 {
     VteTerminal *term = VTE_TERMINAL(widget);
-    if (!strchr(text, '\n')) {
+    gsize nls = 0, crs = 0;
+    for (const char *p = text; *p; ++p) {
+        if (*p == '\n') ++nls;
+        else if (*p == '\r') ++crs;
+    }
+    if (!nls) {
+        gui_log("paste: %zu bytes, newlines=0 cr=%zu -> vte_terminal_paste_text",
+                strlen(text), crs);
         vte_terminal_paste_text(term, text);
         return;
     }
+    gboolean raw = pane_pty_is_raw(term);
     GString *out = g_string_sized_new(strlen(text) + 16);
-    if (pane_pty_is_raw(term)) {
+    if (raw) {
         g_string_append(out, "\x1b[200~");
         g_string_append(out, text);
         g_string_append(out, "\x1b[201~");
     } else {
         g_string_append(out, text);
     }
+    gui_log("paste: %zu bytes newlines=%zu cr=%zu raw=%d -> feed_child %zu bytes",
+            strlen(text), nls, crs, (int)raw, out->len);
     vte_terminal_feed_child(term, out->str, out->len);
     g_string_free(out, TRUE);
 }
@@ -562,6 +572,7 @@ static void request_paste(GtkWidget *term, GdkAtom selection)
             g_free(ref);
             if (!t || !gtk_widget_get_realized(t) || !text || !*text) return;
             auto policy = paste_policy(text);
+            gui_log("paste request: %zu bytes policy=%d", text ? strlen(text) : 0, (int)policy);
             if (policy == PastePolicy::Reject) {
                 GtkWidget *warning = gtk_message_dialog_new(GTK_WINDOW(gtk_widget_get_toplevel(t)),
                     GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING, GTK_BUTTONS_CLOSE,
@@ -826,7 +837,7 @@ static void reset_child_signals(gpointer)
 }
 
 // Resolve the Bash startup file relative to either an installed or a build-tree binary.
-static gchar *bash_startup_path()
+static gchar *data_file_path(const char *name)
 {
     g_autofree gchar *exe = g_file_read_link("/proc/self/exe", nullptr);
     if (!exe)
@@ -835,12 +846,17 @@ static gchar *bash_startup_path()
     g_autofree gchar *bin_dir = g_path_get_dirname(exe);
     const char *data_dirs[] = {"../share/terminal9", "shell"};
     for (const char *data_dir : data_dirs) {
-        gchar *path = g_build_filename(bin_dir, data_dir, "terminal9.bashrc", nullptr);
+        gchar *path = g_build_filename(bin_dir, data_dir, name, nullptr);
         if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
             return path;
         g_free(path);
     }
     return nullptr;
+}
+
+static gchar *bash_startup_path()
+{
+    return data_file_path("terminal9.bashrc");
 }
 
 static void on_shell_spawned(VteTerminal *term, GPid, GError *error, gpointer)
@@ -1070,6 +1086,70 @@ static void apply_private(GtkWidget *leaf, bool on)
 
 // a leaf = [header: pane title + close X] over [vte + scrollbar], tagged with "term"
 static void start_pane_service(GtkWidget *leaf, const char *dir, const char *path);
+static bool g_startup_splash_pending = true;
+
+static gboolean draw_startup_splash(GtkWidget *w, cairo_t *cr, gpointer)
+{
+    auto *pb = static_cast<GdkPixbuf *>(
+        g_object_get_data(G_OBJECT(w), "pixbuf"));
+    if (!pb)
+        return FALSE;
+    double iw = gdk_pixbuf_get_width(pb);
+    double ih = gdk_pixbuf_get_height(pb);
+    double aw = gtk_widget_get_allocated_width(w);
+    double ah = gtk_widget_get_allocated_height(w);
+    double scale = MIN(0.6 * aw / iw, 0.4 * ah / ih);
+    if (scale > 1.0)
+        scale = 1.0;
+    cairo_translate(cr, (aw - iw * scale) / 2.0, (ah - ih * scale) / 2.0);
+    cairo_scale(cr, scale, scale);
+    gdk_cairo_set_source_pixbuf(cr, pb, 0, 0);
+    cairo_paint(cr);
+    return FALSE;
+}
+
+static void add_startup_splash(GtkWidget *ovl)
+{
+    g_autofree gchar *path = data_file_path("terminal9_shell_logo.png");
+    if (!path) {
+        gui_log("startup splash: terminal9_shell_logo.png not found, skipped");
+        return;
+    }
+    g_autoptr(GdkPixbuf) pb = gdk_pixbuf_new_from_file(path, nullptr);
+    if (!pb) {
+        gui_log("startup splash: failed to load %s, skipped", path);
+        return;
+    }
+    GtkWidget *da = gtk_drawing_area_new();
+    gtk_widget_set_halign(da, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(da, GTK_ALIGN_FILL);
+    gtk_widget_set_hexpand(da, TRUE);
+    gtk_widget_set_vexpand(da, TRUE);
+    gtk_widget_set_can_focus(da, FALSE);
+    g_object_set_data_full(G_OBJECT(da), "pixbuf", g_object_ref(pb), g_object_unref);
+    g_signal_connect(da, "draw", G_CALLBACK(draw_startup_splash), nullptr);
+    gtk_overlay_add_overlay(GTK_OVERLAY(ovl), da);
+    gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(ovl), da, TRUE);
+    gtk_widget_show(da);
+    gui_log("startup splash: showing %s", path);
+
+    auto *ref = g_new(GWeakRef, 1);
+    g_weak_ref_init(ref, da);
+    g_timeout_add_seconds(5, +[](gpointer data) -> gboolean {
+        auto *ref = static_cast<GWeakRef *>(data);
+        g_autoptr(GtkWidget) da = GTK_WIDGET(g_weak_ref_get(ref));
+        g_weak_ref_clear(ref);
+        g_free(ref);
+        if (da) {
+            gui_log("startup splash: removed after 5 seconds");
+            gtk_widget_destroy(da);
+        } else {
+            gui_log("startup splash: widget already gone, nothing to remove");
+        }
+        return G_SOURCE_REMOVE;
+    }, ref);
+}
+
 static GtkWidget *make_leaf(int mode = PANE_REGULAR, const char *workspace = nullptr)
 {
     g_autofree char *dir = g_dir_make_tmp("terminal9-pane-XXXXXX", nullptr);
@@ -1157,6 +1237,10 @@ static GtkWidget *make_leaf(int mode = PANE_REGULAR, const char *workspace = nul
     gtk_widget_set_hexpand(term, TRUE);
     gtk_widget_set_vexpand(term, TRUE);
     gtk_overlay_add_overlay(GTK_OVERLAY(ovl), term);
+    if (g_startup_splash_pending) {
+        g_startup_splash_pending = false;
+        add_startup_splash(ovl);
+    }
 
     GtkWidget *scroll = gtk_scrollbar_new(GTK_ORIENTATION_VERTICAL,
         gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(term)));
@@ -2299,7 +2383,7 @@ static void about_dialog()
 {
     gtk_show_about_dialog(GTK_WINDOW(app.window),
                           "program-name", "terminal9",
-                          "version", "2.5",
+                          "version", "2.6",
                           "comments", "A VTE-based terminal emulator",
                           nullptr);
 }

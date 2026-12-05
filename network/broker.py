@@ -138,8 +138,10 @@ def run_cgroup(control, lease, pane_pid, pane_start, uid):
 
     Loopback is exempt so host-local apps (e.g. mixer -> 127.0.0.1) keep
     working; every other socket owned by the pane's cgroup is queued for
-    approval. Inbound connections to pane listeners are dropped. Note that
-    socket cgroupv2 only matches socket-backed packets.
+    approval. Inbound connections to pane listeners are dropped, except
+    ones arriving on loopback: a GUI app or local server started inside a
+    pane must still accept connections from other host-local processes.
+    Note that socket cgroupv2 only matches socket-backed packets.
     """
     sweep_stale_cgroups()
     gate = Gate(control)
@@ -187,6 +189,7 @@ def run_cgroup(control, lease, pane_pid, pane_start, uid):
  }}
  chain inbound {{
   type filter hook input priority filter; policy accept;
+  iifname "lo" accept
   {match} ct direction reply accept
   {match} drop
  }}

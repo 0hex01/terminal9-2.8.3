@@ -13,7 +13,7 @@ integration, and the privileged network broker, and declares its own
 dependencies:
 
 ```sh
-sudo apt install ./terminal9_2.5_amd64.deb
+sudo apt install ./terminal9_2.6_amd64.deb
 ```
 
 That single command installs everything and activates the network broker
@@ -71,6 +71,7 @@ grants.
 | *(default)* | Regular pane: host network, host loopback reachable, per-pane cgroup-scoped approval |
 | `9netns` | Move pane into its own network namespace (pasta); `127.0.0.1` becomes pane-local |
 | `9netns off` | Return the pane to the host network |
+| `9gui <cmd>` | Run a program outside the pane's network cgroup (systemd user scope) so GUI apps and the local servers they spawn can accept inbound connections |
 | `9sandbox` | Replace the pane with an offline bubblewrap sandbox (private namespaces, workspace-backed `/work`) |
 | `9save` | Name and keep the current sandbox's workspace |
 | `9open` | Reopen a saved sandbox in this pane |
@@ -140,7 +141,7 @@ sudo apt install build-essential pkg-config libgtk-3-dev libvte-2.91-dev \
   nftables iproute2 passt libcap2-bin sudo bubblewrap python3-cryptography
 make
 ./terminal9
-make package   # builds terminal9_2.5_amd64.deb
+make package   # builds terminal9_2.6_amd64.deb
 ```
 
 For source installs that need the network broker without the deb, run

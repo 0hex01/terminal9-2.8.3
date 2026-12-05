@@ -7,7 +7,12 @@ Terminal9 offers three pane network modes:
   placed in a dedicated cgroup v2 and an nftables `socket cgroupv2` match
   scopes the approve/deny gate to that pane only. Loopback traffic and
   replies to tracked flows are exempt; inbound connections to pane listeners
-  are dropped.
+  are dropped, except packets arriving on loopback (`iifname "lo"`), so
+  local servers started inside a pane remain reachable by other host-local
+  processes. For programs that must accept non-local inbound connections
+  (e.g. a media server's remote control port), run them with `9gui`, which
+  places the program in a transient systemd user scope outside the pane
+  cgroup.
 - **`9netns` (or Terminal menu → "Move to Network Namespace")** replaces the
   pane's shell with one inside its own Linux network namespace via pasta.
   `127.0.0.1` is then the pane's own loopback, not the host's.
@@ -38,8 +43,8 @@ dependencies, and its maintainer scripts grant the required file capability and
 enable the broker socket. Installing is a single step:
 
 ```sh
-sudo apt install ./terminal9_2.5_amd64.deb
-# or: sudo dpkg -i terminal9_2.5_amd64.deb
+sudo apt install ./terminal9_2.6_amd64.deb
+# or: sudo dpkg -i terminal9_2.6_amd64.deb
 ```
 
 `apt`/`dpkg` pulls in `python3`, `python3-gi`, `python3-netfilterqueue`,
@@ -115,7 +120,9 @@ uninstalling the helpers and units.
   Kernel neighbor discovery for the private virtual link and replies to
   tracked flows are not new destination approvals. Inbound port forwarding
   is disabled in namespace modes; in regular panes inbound packets to pane
-  listeners are dropped by the pane's input chain. The nftables
+  listeners are dropped by the pane's input chain, except loopback-originated
+  packets which are accepted so pane-local servers stay reachable locally.
+  The nftables
   `socket cgroupv2` match only covers socket-backed packets; exotic
   non-socket traffic from a regular pane is not filtered.
 - Unanswered requests expire after 45 seconds. Declined destinations are

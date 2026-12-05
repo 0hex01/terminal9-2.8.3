@@ -19,6 +19,7 @@ shell/blesh/ble.sh: $(BLSH_ARCHIVE) $(BLSH_PATCH)
 install: terminal9
 	for name in 9private 9clear 9sandbox 9netns 9sandbox-net 9save 9open 9delete; do install -Dm755 network/pane-command "$(DESTDIR)$(PREFIX)/bin/$$name"; done
 	install -Dm755 shell/9paste "$(DESTDIR)$(PREFIX)/bin/9paste"
+	install -Dm755 shell/9gui "$(DESTDIR)$(PREFIX)/bin/9gui"
 	install -Dm755 shell/9help "$(DESTDIR)$(PREFIX)/bin/9help"
 	install -Dm755 shell/9signed-on "$(DESTDIR)$(PREFIX)/bin/9signed-on"
 	install -Dm755 shell/9signed-off "$(DESTDIR)$(PREFIX)/bin/9signed-off"
@@ -26,6 +27,7 @@ install: terminal9
 	install -Dm755 terminal9 "$(DESTDIR)$(PREFIX)/bin/terminal9"
 	install -Dm644 shell/terminal9.bashrc "$(DESTDIR)$(PREFIX)/share/terminal9/terminal9.bashrc"
 	install -Dm644 shell/history.bash "$(DESTDIR)$(PREFIX)/share/terminal9/history.bash"
+	install -Dm644 shell/terminal9_shell_logo.png "$(DESTDIR)$(PREFIX)/share/terminal9/terminal9_shell_logo.png"
 	install -Dm755 network/history-helper "$(DESTDIR)/usr/libexec/terminal9-network/history-helper"
 	cd "$(DESTDIR)/usr/libexec/terminal9-network" && /usr/bin/sha256sum history-helper > manifest.sha256 && chmod 0644 manifest.sha256
 	cp -R shell/blesh "$(DESTDIR)$(PREFIX)/share/terminal9/"

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.6
+
+- Startup splash: the Terminal9 logo is shown centered over the first pane for five seconds when a window opens. Input passes through it. The image ships as /usr/share/terminal9/terminal9_shell_logo.png; if it is missing the splash is skipped.
+- `9gui <cmd>` runs a program in a transient systemd user scope outside the
+  pane's network cgroup, so GUI apps and the local servers they spawn can
+  accept inbound connections like normal desktop programs.
+- Pane listeners now accept connections arriving on loopback: the cgroup
+  firewall's inbound chain exempts `iifname "lo"`, so a server started
+  inside a pane remains reachable by other host-local processes. External
+  inbound stays dropped.
+
 ## 2.5
 
 ### Added
