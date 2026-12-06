@@ -175,9 +175,36 @@ def vault_tests(home):
 
     # Secret-like commands execute but do not persist to encrypted history.
     secret = b"export API_TOKEN=abcdEFGH12345678"
-    assert session(secret).returncode == 0
+    result = session(secret)
+    assert result.returncode == 0 and b"looked like a secret" in result.stderr
     persisted = session().stdout
     assert secret not in persisted and a in persisted
+
+    secret_cases = [
+        b"export AWS_ACCESS_KEY_ID=AKIA1234567890ABCDEF",
+        b"export AWS_SECRET_ACCESS_KEY='short-dummy-value'",
+        b"PASSWORD=x",
+        b"deploy --password short",
+        b"aws ssm put-parameter --secret-string short",
+        b"sshpass -p 'short' ssh alice@example.test",
+        b"mysql -ualice -pshort db",
+        b"curl --user alice:short-dummy-password https://example.test/",
+        b"curl -H 'Authorization: Basic ZHVtbXk6cGFzcw==' https://example.test/",
+        b"curl --header 'X-API-Key: short' https://example.test/",
+        b"psql 'postgresql://alice:dummy@db.example/app'",
+        b"printf '%s' '{\"database_password\":\"x\"}'",
+        b"export GITHUB_TOKEN=ghp_1234567890abcdefghijklmnop",
+        b"export SERVICE_CREDENTIALS='temporary-dummy-value'",
+    ]
+    for candidate in secret_cases:
+        result = session(candidate)
+        assert result.returncode == 0 and b"looked like a secret" in result.stderr, candidate
+        assert candidate not in session().stdout
+
+    ordinary_assignment = b"export TOKEN_COUNT=3"
+    assert session(ordinary_assignment).returncode == 0
+    saved = session().stdout.split(b"\0")[:-2]
+    assert ordinary_assignment in saved
 
     legacy, imported = b"legacy command", b"legacy multiline\ncommand"
     snapshot, result = replace_history([
@@ -281,10 +308,14 @@ exec env SUDO_UID=0 "$5"
         wait(lambda: (home/"recalled.result").exists())
         child.sendline(b"export API_TOKEN=ABCD1234EFGH5678")
         child.expect_exact(b"was not saved to encrypted history")
+        child.sendline(b"export AWS_SECRET_ACCESS_KEY=short-dummy-value")
+        child.expect_exact(b"was not saved to encrypted history")
         time.sleep(.3)
         child.sendline(b" builtin history > secret.result")
         wait(lambda: (home/"secret.result").exists())
-        assert b"API_TOKEN=ABCD1234EFGH5678" not in (home/"secret.result").read_bytes()
+        recalled = (home/"secret.result").read_bytes()
+        assert b"API_TOKEN=ABCD1234EFGH5678" not in recalled
+        assert b"AWS_SECRET_ACCESS_KEY=short-dummy-value" not in recalled
         child.send(b"\x1b[A")
         child.expect_exact(b"# history line 3")
         child.send(b"\x03")
@@ -300,7 +331,9 @@ exec env SUDO_UID=0 "$5"
         child.sendline(b" builtin history > persisted.result")
         wait(lambda: (home/"persisted.result").exists())
         persisted = (home/"persisted.result").read_bytes()
-        assert b"encrypted-marker" in persisted and b"API_TOKEN=ABCD1234EFGH5678" not in persisted
+        assert b"encrypted-marker" in persisted
+        assert b"API_TOKEN=ABCD1234EFGH5678" not in persisted
+        assert b"AWS_SECRET_ACCESS_KEY=short-dummy-value" not in persisted
         line_numbers = [int(line.split()[0]) for line in persisted.splitlines()
                         if line.split() and line.split()[0].isdigit()]
         assert line_numbers

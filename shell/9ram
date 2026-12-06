@@ -20,4 +20,15 @@ if [ ! -f "$launcher" ]; then
     echo "9ram: Terminal9 RAM launcher is missing." >&2
     exit 1
 fi
+auth=${TERMINAL9_SESSION_AUTH:-/usr/libexec/terminal9-network/session-auth}
+if [ ! -f "$auth" ] && [ -n "${TERMINAL9_SOURCE_ROOT:-}" ]; then
+    auth=$TERMINAL9_SOURCE_ROOT/network/session-auth.py
+fi
+if [ ! -f "$auth" ]; then
+    echo "9ram: Terminal9 session password verifier is missing." >&2
+    exit 1
+fi
+if ! /usr/bin/python3 -I "$auth" 9ram; then
+    exit 1
+fi
 exec /usr/bin/python3 -I "$launcher"

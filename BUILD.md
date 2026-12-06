@@ -27,6 +27,9 @@ shipped `history-helper` is a compiled helper, not a Python script.
 RAM package support requires bubblewrap 0.12 or newer and kernel support for
 rootless overlayfs.
 
+The `9vm` command additionally needs QEMU, `qemu-img`, `genisoimage`, and
+`ca-certificates`; the Debian package installs these runtime dependencies.
+
 ## Build
 
 From the repository root:
@@ -66,8 +69,8 @@ Run it from the build tree without installing:
 
 ```sh
 make package
-# produces ./terminal9_2.8.1_amd64.deb
-sudo apt install ./terminal9_2.8.1_amd64.deb
+# produces ./terminal9_2.8.3_amd64.deb
+sudo apt install ./terminal9_2.8.3_amd64.deb
 ```
 
 The package is self-contained: it ships the full network stack, systemd units,

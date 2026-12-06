@@ -3,6 +3,15 @@
 For pane-scoped network approvals, sudo password cancellation, and manual
 broker installation, see [NETWORK.md](NETWORK.md).
 
+## Session entry verification
+
+Starting or reopening `9ram`, `9vm`, or `9sandbox` requires a fresh password
+check through the host's `sudo` policy. `9ram` and `9sandbox` use the masked
+askpass helper for a harmless `true` command and clear the sudo timestamp
+immediately. For `9vm`, the root-owned key helper requests the password as part
+of unlocking the disk and clears the timestamp immediately afterward. Terminal9
+does not store the password. Passwordless sudo is rejected.
+
 `9ram` regular panes have networking on without approval prompts. Their shell
 has UID 0 only within a user namespace mapped to the launching host user.
 Writable package files and databases live on tmpfs, while host files remain
@@ -12,6 +21,15 @@ disables APT's host integration hooks, and denies service starts through
 Desktop sockets remain exposed for GUI use; external effects through these
 sockets or the network are not rolled back. See [RAM.md](RAM.md) for package
 compatibility and swap limitations.
+
+VM qcow2 overlays use QEMU LUKS encryption. A root-owned per-user key is
+released only through sudo and held in `/dev/shm` while QEMU runs. Paused
+guest RAM/device state is stored as an AES-GCM-authenticated stream encrypted
+with that key. Legacy plaintext disks are retained as backups after conversion;
+they must be removed separately after the encrypted copy is verified. The
+root-only key lives on the same host, so use full-disk encryption to protect
+against offline theft and note that root access can unlock the VM data. Losing
+the key makes encrypted VM disks and pause states unrecoverable.
 
 Terminal9 rejects the entire paste if clipboard text contains an escape character,
 another C0/C1 control (except tab or newline), or a bidirectional formatting
@@ -73,11 +91,16 @@ and vaults are compatible. The shell necessarily holds recalled commands after
 unlocking. This is encryption at rest, not protection against a compromised
 running session, command logging, unencrypted swap, or hibernation images.
 
-To reduce accidental leaks, Terminal9 does not persist commands that look like
-secrets (for example API tokens, password assignments, bearer auth headers,
-private key blocks, and common secret-related CLI flags). The command still
-runs, but Terminal9 prints a warning, skips saving it, and removes it from that
-authenticated pane's recall list.
+To reduce accidental leaks, Terminal9 filters commands that match common secret
+patterns: sensitive key/value names, common provider token formats, passwords
+in URLs or user arguments, bearer/basic authorization headers, private-key
+blocks, and secret-related CLI flags. The command still runs, but Terminal9
+prints a warning, skips saving it, and removes it from that authenticated
+pane's recall list. This is a heuristic, not data-loss prevention: arbitrary
+opaque values, command output, other shells, and application logs are not
+covered. Previously saved entries are not retroactively scanned or removed;
+review them with `9history`. Avoid putting credentials directly on a command
+line.
 
 Signed-artifact enforcement is enabled by default. Before unlocking history, the
 root helper checks its own hash against

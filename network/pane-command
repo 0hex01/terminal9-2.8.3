@@ -4,7 +4,9 @@ import socket
 import sys
 
 commands = {"9private": {"on": b"P", "off": b"p", "status": b"?"},
-            "9clear": {"": b"C"}, "9sandbox": {"": b"S"}, "9netns": {"": b"N", "off": b"n"},
+            "9clear": {"": b"C"}, "9sandbox": {"": b"S"}, "9vm": {"": b"M"},
+            "9vmopen": {"": b"Q"}, "9vmdelete": {"": b"X"},
+            "9netns": {"": b"N", "off": b"n"},
             "9sandbox-net": {k: ("net-"+k).encode() for k in ("on", "off", "status")},
             "9save": {"": b"V"}, "9open": {"": b"O"}, "9delete": {"": b"D"}}
 name = os.path.basename(sys.argv[0])

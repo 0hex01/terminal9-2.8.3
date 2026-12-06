@@ -48,8 +48,8 @@ dependencies, and its maintainer scripts grant the required file capability and
 enable the broker socket. Installing is a single step:
 
 ```sh
-sudo apt install ./terminal9_2.8.1_amd64.deb
-# or: sudo dpkg -i terminal9_2.8.1_amd64.deb
+sudo apt install ./terminal9_2.8.3_amd64.deb
+# or: sudo dpkg -i terminal9_2.8.3_amd64.deb
 ```
 
 `apt`/`dpkg` pulls in `python3`, `python3-gi`, `python3-netfilterqueue`,

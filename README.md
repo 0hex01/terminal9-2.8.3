@@ -8,7 +8,10 @@ offline sandbox mode with a host share folder and `.deb` extraction. Version
 2.7 introduced `9history` for browsing, migrating, deleting, and clearing
 saved and legacy history, with matching 1-based positions while scrolling.
 Version 2.8 added sandbox startup and exit fixes. Version 2.8.1 adds `9ram`
-to restart the current window in a volatile RAM-backed environment.
+to restart the current window in a volatile RAM-backed environment. Version
+2.8.2 broadens secret-like command filtering and separates the original
+offline bubblewrap sandbox (`9sandbox`) from a headless virtual-disk VM (`9vm`).
+Version 2.8.3 adds a Bash plugin interface for interactive panes.
 
 ## Install (Debian/Ubuntu amd64)
 
@@ -17,7 +20,7 @@ integration, and the privileged network broker, and declares its own
 dependencies:
 
 ```sh
-sudo apt install ./terminal9_2.8.1_amd64.deb
+sudo apt install ./terminal9_2.8.3_amd64.deb
 ```
 
 That single command installs everything and activates the network broker
@@ -31,6 +34,24 @@ socket automatically. Launch `terminal9` from the application menu or run
   actions.
 - Each pane runs your configured shell (`$SHELL`, Bash when unset) in your
   home directory and gets its own network approval scope and pane ID.
+
+## Plugins
+
+Interactive Bash panes load `*.bash` plugins from the build-tree `plugins/`
+folder, the installed plugin folder, an optional `TERMINAL9_PLUGIN_DIR`, and
+`~/.config/terminal9/plugins` (or the corresponding `XDG_CONFIG_HOME` path).
+Files load alphabetically; a later directory replaces an earlier plugin with
+the same filename, and user plugins load last. Run
+`plugin /path/to/plugin.bash` to persistently copy and load it in the current
+pane. `list plugins` shows loaded plugins, and
+`delete plugins` lets you select a persistent user plugin to remove. Deletion
+removes only that user copy; a same-named project/system plugin may still load.
+Definitions already loaded remain until the current pane closes. See
+[`plugins/README.md`](plugins/README.md) and `plugins/example.bash`.
+
+Plugins are trusted shell code and run with the pane's permissions and
+isolation. Do not use plugins from sources you do not trust. The separate
+`9vm` guest does not load host Terminal9 plugins.
 
 ## Keyboard shortcuts
 
@@ -77,11 +98,15 @@ grants.
 | `9netns off` | Return the pane to the host network |
 | `9gui <cmd>` | Run a program outside the pane's network cgroup (systemd user scope) so GUI apps and the local servers they spawn can accept inbound connections |
 | `9history` | Browse encrypted and legacy history; mark entries with `d`, save changes with `s`, clear all with `c` then `y`, or quit with `q` |
-| `9sandbox` | Replace the pane with an offline bubblewrap sandbox (private namespaces, workspace-backed `/work`) |
-| `9ram` | Restart this Terminal9 window in a volatile RAM-backed session |
-| `9save` | Name and keep the current sandbox's workspace |
-| `9open` | Reopen a saved sandbox in this pane |
-| `9delete` | Permanently delete a saved sandbox |
+| `9sandbox` | Replace the pane with an offline bubblewrap sandbox; verify password first |
+| `9vm` | Replace the pane with a headless Debian VM using qcow2 and QEMU NAT; verify password first |
+| `9ram` | Restart this Terminal9 window in a volatile RAM-backed session; verify password first |
+| `9save` | Open the name/overwrite dialog for the current sandbox or VM disk |
+| `9open` | Reopen saved sandbox/VM state; verify password before entering |
+| `9delete` | Delete saved sandbox state, or a VM disk when run inside a VM |
+| `9vmopen` | Open a saved VM disk from any pane; verify password first |
+| `9vmdelete` | Permanently delete a saved VM disk |
+| `9vmpause` | Save encrypted RAM/device state for a saved VM and return to a regular pane; resume with `9vmopen` |
 | `9sandbox-net on` | Request network in the sandbox via host-side sudo approval |
 | `9sandbox-net off` | Block sandbox traffic immediately |
 | `9sandbox-net status` | Report `off`, `pending`, or `on` |
@@ -127,6 +152,25 @@ a small `sysmon` monitor at `/work/sysmon`. Typing `exit` in the sandbox
 returns the pane to a regular shell; unsaved workspace contents are discarded.
 See [SANDBOX.md](SANDBOX.md).
 
+## Headless virtual machine
+
+`9sandbox` remains the offline bubblewrap sandbox. Use `9vm` for the separate
+Debian 13 virtual machine: its serial terminal occupies the pane, QEMU runs
+without a graphical display, and the guest has its own kernel and qcow2 disk.
+QEMU user-mode NAT provides outbound networking by default; no host directories
+or inbound ports are shared. Run `sudo apt update` before the first
+`sudo apt install PACKAGE`.
+
+Regular Terminal9 startup checks for the Debian cloud image and downloads it
+in the background when missing; this does not block the window. The first
+`9vm` launch prepares a headless serial-login guest.
+Each VM workspace has its own copy-on-write disk.
+Unsaved disks are discarded when the pane closes; run `9save` inside the VM to
+keep one. Run `9open` from a VM to choose another saved VM, or `9vmopen` from
+any pane. Saved VM overlays are encrypted using a root-managed per-user key;
+legacy plaintext disks are retained as backups during conversion. Run `9save`
+before `9vmpause`. See [VM.md](VM.md) for lifecycle and isolation details.
+
 `9ram` starts a new Terminal9 window with a temporary home/config/cache on
 `/dev/shm` and the host filesystem mounted read-only, then closes the current
 window. Type `exit` in any RAM-window shell to close that window and reopen
@@ -146,7 +190,10 @@ encrypted history vault (AES-256-GCM). **Esc** starts a memory-only session:
 safe legacy history is loaded into RAM if available, the encrypted vault stays
 locked, and new commands are not saved. Up/Down browse history, Right Arrow
 accepts gray inline suggestions one character at a time, and commands that
-look like secrets are never saved.
+that match common secret patterns are not saved and are removed from recall.
+This heuristic cannot recognize every opaque secret; avoid placing credentials
+directly in commands. It does not retroactively scrub older saved entries;
+review those with `9history`.
 
 `9signed-on` / `9signed-off` / `9signed-status` control hash-verification
 enforcement for the privileged history helper (on by default). See
@@ -177,10 +224,11 @@ Quick version:
 ```sh
 sudo apt install build-essential pkg-config libgtk-3-dev libvte-2.91-dev \
   libgnutls28-dev python3-gi gir1.2-gtk-3.0 python3-netfilterqueue \
-  nftables iproute2 passt libcap2-bin sudo bubblewrap python3-cryptography
+  nftables iproute2 passt libcap2-bin sudo bubblewrap python3-cryptography \
+  qemu-system-x86 qemu-utils genisoimage ca-certificates
 make
 ./terminal9
-make package   # builds terminal9_2.8.1_amd64.deb
+make package   # builds terminal9_2.8.3_amd64.deb
 ```
 
 For source installs that need the network broker without the deb, run

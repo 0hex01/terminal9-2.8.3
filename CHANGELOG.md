@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.8.3
+
+- Load trusted Bash plugins from build-tree, installed, optional extra, and
+  per-user plugin directories.
+- Add `plugin <file.bash>` to persist and load a plugin immediately, plus
+  `list plugins` and interactive `delete plugins` management commands.
+- Document the shell plugin interface and include a small example plugin.
+
+## 2.8.2
+
+- Broaden history secret filtering to cover short and quoted credential
+  assignments, common cloud/provider token formats, URL credentials,
+  user/password CLI arguments, and bearer/basic authorization headers.
+- Keep matching commands out of encrypted history and the authenticated pane's
+  in-memory recall list; add regression coverage for saved and recalled entries.
+- Document the limits of pattern-based filtering: it cannot detect every
+  arbitrary secret or command output.
+- Keep `9sandbox` on its offline bubblewrap implementation and expose the
+  virtual-disk session separately as `9vm`. The VM runs headlessly with a
+  serial console, QEMU NAT networking, and no graphical display.
+- Check for the Debian VM cloud image at regular Terminal9 startup and begin
+  its verified download in the background when it is missing.
+- Require fresh host `sudo` password verification before entering or reopening
+  `9ram`, `9vm`, or `9sandbox`; reject passwordless checks and clear the sudo
+  timestamp immediately after VM disk-key release.
+- Prepare the Debian VM with explicit DHCP, standard Trixie APT sources, an
+  initialized package index, visible home folders, and a full-path shell prompt.
+- Send Ctrl+C through the VM serial console so it interrupts guest programs
+  without terminating QEMU.
+- Request ACPI guest shutdown over a private QMP socket when the VM pane is
+  closed, isolating QEMU from terminal hangup signals.
+- Add `9vmpause` for saved VMs, persisting authenticated encrypted RAM/device
+  state and returning to a regular pane; `9vmopen` resumes it.
+- Encrypt VM qcow2 overlays with a sudo-released per-user key; preserve legacy
+  plaintext disks as backups when creating encrypted copies.
+- Bump the prepared Debian guest base so new VM workspaces receive the
+  `9vmpause` command symlink.
+
 ## 2.8.1
 
 - Add `9ram` to restart the current window in a volatile bubblewrap session.

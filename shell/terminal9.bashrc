@@ -33,6 +33,12 @@ elif [[ $_terminal9_history_enabled && $_terminal9_history_file != /dev/null && 
 fi
 unset _terminal9_legacy _terminal9_history_file _terminal9_history_enabled _terminal9_legacy_file
 
+_terminal9_plugin_loader="${BASH_SOURCE[0]%/*}/terminal9-plugins.bash"
+if [[ -r $_terminal9_plugin_loader ]]; then
+    source "$_terminal9_plugin_loader"
+fi
+unset _terminal9_plugin_loader
+
 # Respect a line editor already initialized by the user's Bash configuration.
 declare -F ble-attach >/dev/null && return
 

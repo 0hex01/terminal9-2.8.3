@@ -1,7 +1,8 @@
 # RAM sessions
 
 Run `9ram` from a Terminal9 pane to restart the current window in a volatile
-session. Terminal9 opens the new window first, then closes the old one. The
+session. After confirmation, Terminal9 verifies the password required by the
+host's `sudo` policy. It opens the new window first, then closes the old one. The
 new window runs with the host filesystem read-only and a temporary home,
 configuration, cache, state, and working directory backed by `/dev/shm`.
 When `exit` is entered in any shell in that window, the RAM window closes and
@@ -33,6 +34,9 @@ need no separate network-enable command. Explicit `9sandbox` and `9netns`
 panes retain their existing network modes. Filesystem isolation still applies;
 non-loopback inbound connections remain blocked by the pane's network
 isolation. Remote network effects are not undone on exit.
+
+`9vm` cannot be started from a RAM session. Start it from regular Terminal9 so
+the guest's base image and saved qcow2 disks use the normal VM data directory.
 
 ## RAM-only package installs
 

@@ -26,6 +26,7 @@ def main():
 
     assert launch.cgroup_payload(42, ram_mode=False) == b"L" + struct.pack("<Q", 42)
     assert launch.cgroup_payload(42, ram_mode=True) == b"R" + struct.pack("<Q", 42)
+    assert launch.vm_payload(42) == b"V" + struct.pack("<Q", 42)
     assert Gate(Mock()).enabled
     ram_gate = Gate(Mock(), enabled=False)
     assert not ram_gate.enabled
@@ -33,9 +34,15 @@ def main():
     ram_gate.packet(packet)
     packet.accept.assert_called_once()
     packet.drop.assert_not_called()
+    vm_gate = Gate(Mock(), enabled=False)
+    assert not vm_gate.enabled
+    packet = Mock()
+    vm_gate.packet(packet)
+    packet.accept.assert_called_once()
+    packet.drop.assert_not_called()
 
     print("PASS: only root or a verified systemd socket peer in RAM userns is trusted")
-    print("PASS: RAM panes request broker-scoped network-on mode without approval prompts")
+    print("PASS: RAM and VM panes request broker-scoped network-on mode without approval prompts")
     return 0
 
 

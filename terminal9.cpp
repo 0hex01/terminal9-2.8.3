@@ -16,6 +16,7 @@
 //        F11 fullscreen             F12 roll up to titlebar / restore
 
 #include <gtk/gtk.h>
+#include <gio/gio.h>
 #include <gio/gunixsocketaddress.h>
 #include <glib-unix.h>
 #include <vte/vte.h>
@@ -87,6 +88,137 @@ static void gui_log(const char *fmt, ...)
             g_date_time_format(g_date_time_new_now_local(), "%F %T"),
             (long)getpid(), msg);
     fclose(f);
+}
+
+static void vm_image_prefetch_done(GObject *source, GAsyncResult *result, gpointer)
+{
+    auto *process = G_SUBPROCESS(source);
+    gchar *output = nullptr;
+    gchar *errors = nullptr;
+    GError *error = nullptr;
+    gboolean communicated = g_subprocess_communicate_utf8_finish(
+        process, result, &output, &errors, &error);
+    if (!communicated) {
+        gui_log("VM image startup check failed: %s",
+                error ? error->message : "could not read helper output");
+    } else if (!g_subprocess_get_successful(process)) {
+        gui_log("VM image startup check failed: %s",
+                errors && *errors ? errors : (output ? output : "no details"));
+    } else {
+        gui_log("VM image startup check complete: %s",
+                output && *output ? output : "image is ready");
+    }
+    g_clear_error(&error);
+    g_free(output);
+    g_free(errors);
+    g_object_unref(process);
+}
+
+static void start_vm_image_prefetch(void)
+{
+    if (g_strcmp0(g_getenv("TERMINAL9_RAM_SESSION"), "1") == 0)
+        return;
+
+    g_autofree gchar *executable = g_file_read_link("/proc/self/exe", nullptr);
+    g_autofree gchar *bin = executable ? g_path_get_dirname(executable) : nullptr;
+    g_autofree gchar *local = bin
+        ? g_build_filename(bin, "network", "vm-session.py", nullptr) : nullptr;
+    g_autofree gchar *source = nullptr;
+    if (!local || !g_file_test(local, G_FILE_TEST_IS_REGULAR)) {
+        const char *source_root = g_getenv("TERMINAL9_SOURCE_ROOT");
+        if (source_root)
+            source = g_build_filename(source_root, "network", "vm-session.py", nullptr);
+    }
+    const char *helper = local && g_file_test(local, G_FILE_TEST_IS_REGULAR)
+        ? local
+        : source && g_file_test(source, G_FILE_TEST_IS_REGULAR)
+            ? source : "/usr/libexec/terminal9-network/vm-session";
+    if (!g_file_test(helper, G_FILE_TEST_IS_REGULAR)) {
+        gui_log("VM image startup check skipped: helper is missing (%s)", helper);
+        return;
+    }
+
+    const gchar *argv[] = {"/usr/bin/python3", "-I", helper, "--prefetch-image", nullptr};
+    GError *error = nullptr;
+    GSubprocess *process = g_subprocess_newv(
+        argv, static_cast<GSubprocessFlags>(
+            G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE), &error);
+    if (!process) {
+        gui_log("VM image startup check could not start: %s",
+                error ? error->message : "unknown error");
+        g_clear_error(&error);
+        return;
+    }
+    gui_log("checking for the Debian VM image in the background");
+    g_subprocess_communicate_utf8_async(
+        process, nullptr, nullptr, vm_image_prefetch_done, nullptr);
+}
+
+static const char *show_session_auth_error(GtkWidget *leaf, const char *message)
+{
+    GtkWidget *dialog = gtk_message_dialog_new(
+        GTK_WINDOW(gtk_widget_get_toplevel(leaf)),
+        GtkDialogFlags(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
+        GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s",
+        "Terminal9 could not verify the password");
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", message);
+    gtk_window_set_title(GTK_WINDOW(dialog), "Session authentication failed");
+    gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+    return message;
+}
+
+static const char *verify_session_password(GtkWidget *leaf, const char *session)
+{
+    static char failure[512];
+    g_autofree gchar *executable = g_file_read_link("/proc/self/exe", nullptr);
+    g_autofree gchar *bin = executable ? g_path_get_dirname(executable) : nullptr;
+    g_autofree gchar *local = bin
+        ? g_build_filename(bin, "network", "session-auth.py", nullptr) : nullptr;
+    g_autofree gchar *source = nullptr;
+    if (!local || !g_file_test(local, G_FILE_TEST_IS_REGULAR)) {
+        const char *source_root = g_getenv("TERMINAL9_SOURCE_ROOT");
+        if (source_root)
+            source = g_build_filename(source_root, "network", "session-auth.py", nullptr);
+    }
+    const char *helper = local && g_file_test(local, G_FILE_TEST_IS_REGULAR)
+        ? local
+        : source && g_file_test(source, G_FILE_TEST_IS_REGULAR)
+            ? source : "/usr/libexec/terminal9-network/session-auth";
+    if (!g_file_test(helper, G_FILE_TEST_IS_REGULAR)) {
+        g_snprintf(failure, sizeof failure, "Password verification helper is missing");
+        gui_log("%s password verification unavailable: helper is missing", session);
+        return show_session_auth_error(leaf, failure);
+    }
+
+    gchar *argv[] = {const_cast<gchar *>("/usr/bin/python3"),
+                     const_cast<gchar *>("-I"),
+                     const_cast<gchar *>(helper),
+                     const_cast<gchar *>(session),
+                     nullptr};
+    gchar *output = nullptr;
+    gchar *errors = nullptr;
+    gint status = 0;
+    GError *error = nullptr;
+    gboolean spawned = g_spawn_sync(nullptr, argv, nullptr, G_SPAWN_SEARCH_PATH,
+                                    nullptr, nullptr, &output, &errors, &status, &error);
+    gboolean verified = spawned && g_spawn_check_wait_status(status, &error);
+    if (!verified) {
+        const char *detail = errors && *errors ? errors
+            : error && error->message ? error->message
+            : "password prompt canceled or failed";
+        g_strlcpy(failure, detail, sizeof failure);
+        g_strstrip(failure);
+        if (!*failure)
+            g_strlcpy(failure, "password prompt canceled or failed", sizeof failure);
+        gui_log("%s password verification failed: %s", session, failure);
+    } else {
+        gui_log("%s password verified", session);
+    }
+    g_clear_error(&error);
+    g_free(output);
+    g_free(errors);
+    return verified ? nullptr : show_session_auth_error(leaf, failure);
 }
 
 static bool selection_debug_enabled()
@@ -813,7 +945,7 @@ static gboolean on_term_key_press(GtkWidget *term, GdkEventKey *ev, gpointer lea
 static void close_leaf(GtkWidget *leaf);
 static GList *page_leaves(GtkWidget *page);
 static void apply_appearance_to(GtkWidget *leaf);
-enum PaneMode { PANE_REGULAR, PANE_NETNS, PANE_SANDBOX };
+enum PaneMode { PANE_REGULAR, PANE_NETNS, PANE_SANDBOX, PANE_VM };
 static GtkWidget *make_leaf(int mode, const char *workspace);
 static GtkWidget *leaf_term(GtkWidget *leaf);
 static gboolean replace_child(GtkWidget *parent, GtkWidget *child, GtkWidget *repl);
@@ -836,7 +968,7 @@ static gboolean restore_sandbox_pane(GtkWidget *sandbox, GtkWidget *regular)
     return TRUE;
 }
 
-// A sandbox shell exit returns its pane to a fresh regular shell. Other shell
+// A sandbox or VM exit returns its pane to a fresh regular shell. Other shell
 // exits close the pane; leaf is weak so a destroyed widget is never reused.
 static void on_child_exited(VteTerminal * /*term*/, gint status, gpointer leaf_wp)
 {
@@ -864,7 +996,8 @@ static void on_child_exited(VteTerminal * /*term*/, gint status, gpointer leaf_w
     }
 
     int mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(leaf), "pane-mode"));
-    if (mode == PANE_SANDBOX && app.window && app.notebook &&
+    if ((mode == PANE_SANDBOX || mode == PANE_VM) &&
+        app.window && app.notebook &&
         GTK_IS_WINDOW(app.window) && GTK_IS_NOTEBOOK(app.notebook) &&
         !gtk_widget_in_destruction(app.window) &&
         !gtk_widget_in_destruction(app.notebook)) {
@@ -936,7 +1069,7 @@ static void on_shell_spawned(VteTerminal *term, GPid, GError *error, gpointer)
     }
 }
 
-static GtkWidget *spawn_term(int mode, const char *endpoint, const char *sandbox_dir)
+static GtkWidget *spawn_term(int mode, const char *endpoint, const char *workspace_dir)
 {
     GtkWidget *term = vte_terminal_new();
     VteTerminal *vte = VTE_TERMINAL(term);
@@ -973,11 +1106,14 @@ static GtkWidget *spawn_term(int mode, const char *endpoint, const char *sandbox
     // Stamp the shell so Terminal9 can identify windows spawned from this pane.
     char **envv = g_get_environ();
     if (endpoint) envv = g_environ_setenv(envv, "TERMINAL9_PANE_SOCKET", endpoint, TRUE);
-    if (sandbox_dir) envv = g_environ_setenv(envv, "TERMINAL9_SANDBOX_DIR", sandbox_dir, TRUE);
+    if (mode == PANE_SANDBOX && workspace_dir)
+        envv = g_environ_setenv(envv, "TERMINAL9_SANDBOX_DIR", workspace_dir, TRUE);
+    if (mode == PANE_VM && workspace_dir)
+        envv = g_environ_setenv(envv, "TERMINAL9_VM_DIR", workspace_dir, TRUE);
     if (self)
         envv = g_environ_setenv(envv, "TERMINAL9_BIN", self, TRUE);
-    gui_log("spawn_term mode=%d endpoint=%s sandbox_dir=%s", mode,
-            endpoint ? endpoint : "(none)", sandbox_dir ? sandbox_dir : "(none)");
+    gui_log("spawn_term mode=%d endpoint=%s workspace_dir=%s", mode,
+            endpoint ? endpoint : "(none)", workspace_dir ? workspace_dir : "(none)");
     if (startup && self)
         envv = g_environ_setenv(envv, "TERMINAL9_HISTORY_BIN", self, TRUE);
     envv = g_environ_setenv(envv, "TERM9_OWNER", g_self_id, TRUE);
@@ -1023,6 +1159,8 @@ static GtkWidget *spawn_term(int mode, const char *endpoint, const char *sandbox
     int n = 3;
     if (mode == PANE_SANDBOX)
         argv[n++] = "--sandbox";
+    else if (mode == PANE_VM)
+        argv[n++] = "--vm";
     else if (mode == PANE_NETNS) {
         argv[n++] = "--netns";
         argv[n++] = shell_arg;
@@ -1082,6 +1220,11 @@ static GtkWidget *spawn_term(int mode, const char *endpoint, const char *sandbox
 static gchar *sandbox_root(void)
 {
     return g_build_filename(g_get_user_data_dir(), "terminal9", "sandboxes", nullptr);
+}
+
+static gchar *vm_root(void)
+{
+    return g_build_filename(g_get_user_data_dir(), "terminal9", "vms", nullptr);
 }
 
 static gchar *sandbox_conf_path(const char *dir)
@@ -1242,30 +1385,34 @@ static GtkWidget *make_leaf(int mode = PANE_REGULAR, const char *workspace = nul
 {
     g_autofree char *dir = g_dir_make_tmp("terminal9-pane-XXXXXX", nullptr);
     g_autofree char *path = dir ? g_build_filename(dir, "ui", nullptr) : nullptr;
-    // Sandbox panes get a host-side workspace directory bound at /work inside
-    // the sandbox. It lives under the per-user data dir so 9save can keep it;
-    // unsaved workspaces are deleted when the pane closes.
+    // Sandboxes and VMs get separate workspaces so their saved state and
+    // cleanup never confuse host directories with qcow2 disk overlays.
     g_autofree char *ws = nullptr;
     bool ws_kept = false;
-    if (mode == PANE_SANDBOX) {
+    if (mode == PANE_SANDBOX || mode == PANE_VM) {
         if (workspace && g_file_test(workspace, G_FILE_TEST_IS_DIR)) {
             ws = g_strdup(workspace);
             ws_kept = true;
-            gui_log("make_leaf sandbox open workspace=%s", ws);
+            gui_log("make_leaf workspace open mode=%d path=%s", mode, ws);
         } else {
-            g_autofree char *base = sandbox_root();
+            g_autofree char *base = mode == PANE_VM ? vm_root() : sandbox_root();
             g_mkdir_with_parents(base, 0700);
-            ws = g_build_filename(base, "terminal9-sandbox-XXXXXX", nullptr);
+            g_chmod(base, 0700);
+            ws = g_build_filename(base,
+                mode == PANE_VM ? "terminal9-vm-XXXXXX" : "terminal9-sandbox-XXXXXX",
+                nullptr);
             if (!g_mkdtemp_full(ws, 0700)) {
                 g_clear_pointer(&ws, g_free);
-                gui_log("make_leaf sandbox workspace: mkdtemp failed");
+                gui_log("make_leaf workspace: mkdtemp failed mode=%d", mode);
             } else {
-                for (const char *sub : {"share", "usr-local", "opt", "srv"}) {
-                    g_autofree char *subdir = g_build_filename(ws, sub, nullptr);
-                    g_mkdir_with_parents(subdir, 0755);
+                if (mode == PANE_SANDBOX) {
+                    for (const char *sub : {"share", "usr-local", "opt", "srv"}) {
+                        g_autofree char *subdir = g_build_filename(ws, sub, nullptr);
+                        g_mkdir_with_parents(subdir, 0755);
+                    }
                 }
                 sandbox_conf_init(ws);
-                gui_log("make_leaf sandbox workspace=%s", ws);
+                gui_log("make_leaf workspace mode=%d path=%s", mode, ws);
             }
         }
     }
@@ -1280,23 +1427,30 @@ static GtkWidget *make_leaf(int mode = PANE_REGULAR, const char *workspace = nul
     g_autofree gchar *base = mode == PANE_SANDBOX
         ? (ws ? g_strdup_printf("terminal9 · sandbox · %s", ws)
                  : g_strdup("terminal9 · sandbox"))
+        : mode == PANE_VM
+            ? (ws ? g_strdup_printf("terminal9 · VM · %s", ws)
+                     : g_strdup("terminal9 · VM"))
         : mode == PANE_NETNS ? g_strdup("terminal9 · netns") : g_strdup("terminal9");
     GtkWidget *title = gtk_label_new(base);
     g_object_set_data_full(G_OBJECT(leaf), "title-base", g_strdup(base), g_free);
     g_object_set_data(G_OBJECT(leaf), "title-label", title);
     g_object_set_data(G_OBJECT(leaf), "pane-mode", GINT_TO_POINTER(mode));
     if (ws) {
-        g_object_set_data_full(G_OBJECT(leaf), "sandbox-dir", g_strdup(ws), g_free);
+        const char *dir_key = mode == PANE_VM ? "vm-dir" : "sandbox-dir";
+        const char *kept_key = mode == PANE_VM ? "vm-kept" : "sandbox-kept";
+        g_object_set_data_full(G_OBJECT(leaf), dir_key, g_strdup(ws), g_free);
         if (ws_kept)
-            g_object_set_data(G_OBJECT(leaf), "sandbox-kept", GINT_TO_POINTER(1));
+            g_object_set_data(G_OBJECT(leaf), kept_key, GINT_TO_POINTER(1));
         // Delete the whole workspace when this pane is destroyed — pane
         // close, shell exit, or window teardown all destroy the leaf — unless
         // it was saved or opened from the saved collection ("sandbox-kept").
         g_signal_connect(leaf, "destroy", G_CALLBACK(+[](GtkWidget *self, gpointer data) {
-            if (g_object_get_data(G_OBJECT(self), "sandbox-kept"))
+            int pane_mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(self), "pane-mode"));
+            const char *kept_key = pane_mode == PANE_VM ? "vm-kept" : "sandbox-kept";
+            if (g_object_get_data(G_OBJECT(self), kept_key))
                 return;
             const char *path = static_cast<const char *>(data);
-            gui_log("sandbox workspace cleanup: rm -rf %s", path);
+            gui_log("workspace cleanup: rm -rf %s", path);
             g_autofree gchar *cmd = g_strdup_printf("/bin/rm -rf -- %s", g_shell_quote(path));
             g_spawn_command_line_async(cmd, nullptr);
             g_free(const_cast<char*>(path));
@@ -1753,6 +1907,70 @@ static GPtrArray *saved_sandbox_list(GtkWidget *combo, GPtrArray *exclude)
     return paths;
 }
 
+static GPtrArray *live_vm_dirs(void)
+{
+    GPtrArray *dirs = g_ptr_array_new_with_free_func(g_free);
+    GtkNotebook *nb = GTK_NOTEBOOK(app.notebook);
+    for (gint i = 0; i < gtk_notebook_get_n_pages(nb); ++i) {
+        GList *leaves = page_leaves(gtk_notebook_get_nth_page(nb, i));
+        for (GList *it = leaves; it; it = it->next) {
+            if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(it->data), "pane-mode")) != PANE_VM)
+                continue;
+            const char *dir = static_cast<const char *>(
+                g_object_get_data(G_OBJECT(it->data), "vm-dir"));
+            if (dir)
+                g_ptr_array_add(dirs, g_strdup(dir));
+        }
+        g_list_free(leaves);
+    }
+    return dirs;
+}
+
+static GPtrArray *saved_vm_list(GtkWidget *combo, GPtrArray *exclude)
+{
+    GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+    g_autofree gchar *root = vm_root();
+    if (GDir *d = g_dir_open(root, 0, nullptr)) {
+        const gchar *name;
+        while ((name = g_dir_read_name(d))) {
+            g_autofree gchar *dir = g_build_filename(root, name, nullptr);
+            gboolean skip = FALSE;
+            for (guint i = 0; exclude && i < exclude->len; ++i)
+                if (g_strcmp0(dir, static_cast<const char *>(
+                        g_ptr_array_index(exclude, i))) == 0) {
+                    skip = TRUE;
+                    break;
+                }
+            if (skip)
+                continue;
+            g_autofree gchar *conf = sandbox_conf_path(dir);
+            g_autofree gchar *saved = sandbox_conf_get(dir, "saved");
+            g_autofree gchar *encrypted = g_build_filename(
+                dir, "terminal9-vm-encrypted.qcow2", nullptr);
+            g_autofree gchar *legacy = g_build_filename(
+                dir, "terminal9-vm.qcow2", nullptr);
+            if (!g_file_test(conf, G_FILE_TEST_IS_REGULAR) ||
+                g_strcmp0(saved, "1") != 0 ||
+                (!g_file_test(encrypted, G_FILE_TEST_IS_REGULAR) &&
+                 !g_file_test(legacy, G_FILE_TEST_IS_REGULAR)))
+                continue;
+            g_autofree gchar *created = sandbox_conf_get(dir, "created");
+            g_autofree gchar *label = g_strdup_printf("%s — %s",
+                name, created ? created : "?");
+            if (!g_file_test(encrypted, G_FILE_TEST_IS_REGULAR)) {
+                gchar *legacy_label = g_strconcat(label, " (unencrypted legacy)", nullptr);
+                gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo), legacy_label);
+                g_free(legacy_label);
+            } else {
+                gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo), label);
+            }
+            g_ptr_array_add(paths, g_strdup(dir));
+        }
+        g_dir_close(d);
+    }
+    return paths;
+}
+
 static const char *pane_action(GtkWidget *leaf, char op)
 {
     GtkWidget *term = leaf_term(leaf);
@@ -1816,12 +2034,15 @@ static const char *pane_action(GtkWidget *leaf, char op)
         gtk_widget_grab_focus(leaf_term(next));
         return "Host network pane started";
     }
-    if (op == 'S' && mode != PANE_SANDBOX &&
-        pane_confirm(leaf, "Replace this pane with a sandbox?",
+    if (op == 'S' && mode != PANE_SANDBOX) {
+        if (!pane_confirm(leaf, "Replace this pane with a sandbox?",
             "This closes the current shell and discards its screen. Existing detached jobs are not moved. "
             "The sandbox starts offline with a workspace shown in the pane header; run 9save to keep it "
             "and 9open to reopen a saved sandbox. Typing exit returns this pane to a regular shell; "
-            "an unsaved sandbox workspace is discarded.")) {
+            "an unsaved workspace is discarded."))
+            return "Canceled";
+        if (const char *error = verify_session_password(leaf, "9sandbox"))
+            return error;
         gui_log("sandbox swap: creating sandbox leaf");
         GtkWidget *next = make_leaf(PANE_SANDBOX);
         gui_log("sandbox swap: new leaf=%p parent=%p", (void*)next, (void*)gtk_widget_get_parent(leaf));
@@ -1837,21 +2058,69 @@ static const char *pane_action(GtkWidget *leaf, char op)
         gtk_widget_grab_focus(leaf_term(next));
         return "Sandbox started";
     }
-    if (op == 'V') {
-        if (mode != PANE_SANDBOX)
-            return "Only a sandbox pane can be saved";
+    if ((op == 'M' || op == 'Q' || op == 'X') &&
+        mode == PANE_SANDBOX)
+        return "Start and manage VMs from a regular Terminal9 pane, not inside 9sandbox";
+    if ((op == 'M' || op == 'Q' || op == 'X') &&
+        g_strcmp0(g_getenv("TERMINAL9_RAM_SESSION"), "1") == 0)
+        return "Start and manage VMs from regular Terminal9, not inside 9ram";
+    if (op == 'M' && mode == PANE_VM)
+        return "This pane is already running a VM";
+    if (op == 'M' && mode != PANE_VM) {
+        if (!pane_confirm(leaf, "Replace this pane with a virtual machine?",
+            "This closes the current shell and discards its screen. The headless Debian VM "
+            "uses a separate qcow2 disk and has outbound networking enabled; no host folders "
+            "or graphical display are shared. Type exit in the guest to return to a regular shell."))
+            return "Canceled";
+        GtkWidget *next = make_leaf(PANE_VM);
+        if (!replace_child(gtk_widget_get_parent(leaf), leaf, next)) {
+            gtk_widget_destroy(next);
+            return "Could not replace pane";
+        }
+        g_object_set_data(G_OBJECT(leaf), "closing", GINT_TO_POINTER(1));
+        gtk_widget_destroy(leaf);
+        gtk_widget_grab_focus(leaf_term(next));
+        return "Headless VM starting";
+    }
+    if (op == 'U') {
+        if (mode != PANE_VM)
+            return "Run 9vmpause inside a VM pane";
         const char *dir = static_cast<const char *>(
-            g_object_get_data(G_OBJECT(leaf), "sandbox-dir"));
+            g_object_get_data(G_OBJECT(leaf), "vm-dir"));
         if (!dir)
-            return "This sandbox has no workspace to save";
-        GtkWidget *dlg = gtk_dialog_new_with_buttons("Save sandbox",
+            return "This VM pane has no workspace";
+        g_autofree gchar *saved = sandbox_conf_get(dir, "saved");
+        if (g_strcmp0(saved, "1") != 0)
+            return "Save this VM with 9save before pausing it";
+        g_autofree gchar *request = g_build_filename(
+            dir, ".terminal9-vmpause-request", nullptr);
+        if (g_file_test(request, G_FILE_TEST_EXISTS))
+            return "VM pause is already in progress";
+        if (!g_file_set_contents(request, "pause\n", -1, nullptr))
+            return "Could not request a VM pause";
+        chmod(request, 0600);
+        g_object_set_data(G_OBJECT(leaf), "vm-kept", GINT_TO_POINTER(1));
+        gui_log("VM pause requested: %s", dir);
+        return "Saving VM memory state; reopen it with 9vmopen";
+    }
+    if (op == 'V') {
+        bool vm = mode == PANE_VM;
+        if (mode != PANE_SANDBOX && !vm)
+            return "Save this from a sandbox or VM pane";
+        const char *dir_key = vm ? "vm-dir" : "sandbox-dir";
+        const char *kept_key = vm ? "vm-kept" : "sandbox-kept";
+        const char *dir = static_cast<const char *>(
+            g_object_get_data(G_OBJECT(leaf), dir_key));
+        if (!dir)
+            return "This pane has no workspace to save";
+        GtkWidget *dlg = gtk_dialog_new_with_buttons(vm ? "Save VM disk" : "Save sandbox",
             GTK_WINDOW(gtk_widget_get_toplevel(leaf)),
             GtkDialogFlags(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
             "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_OK, nullptr);
         gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_OK);
         GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
         gtk_container_set_border_width(GTK_CONTAINER(content), 12);
-        GtkWidget *lbl = gtk_label_new("Save this sandbox as:");
+        GtkWidget *lbl = gtk_label_new(vm ? "Save this VM disk as:" : "Save this sandbox as:");
         gtk_widget_set_halign(lbl, GTK_ALIGN_START);
         gtk_box_pack_start(GTK_BOX(content), lbl, FALSE, FALSE, 4);
         GtkWidget *entry = gtk_entry_new();
@@ -1874,7 +2143,7 @@ static const char *pane_action(GtkWidget *leaf, char op)
         };
         if (!raw || !valid(raw))
             return "Save canceled";
-        g_autofree gchar *root = sandbox_root();
+        g_autofree gchar *root = vm ? vm_root() : sandbox_root();
         g_autofree gchar *target = g_build_filename(root, raw, nullptr);
         if (g_strcmp0(dir, target) == 0) {
             // Saving under the workspace's existing name (the dialog default):
@@ -1882,14 +2151,26 @@ static const char *pane_action(GtkWidget *leaf, char op)
             // bind-mounted workspace and then fail — mark it saved instead.
             sandbox_conf_set(target, "name", raw);
             sandbox_conf_set(target, "saved", "1");
-            g_object_set_data(G_OBJECT(leaf), "sandbox-kept", GINT_TO_POINTER(1));
+            g_object_set_data(G_OBJECT(leaf), kept_key, GINT_TO_POINTER(1));
             static char same[512];
-            g_snprintf(same, sizeof same, "Sandbox saved as '%s'", raw);
+            g_snprintf(same, sizeof same, "%s saved as '%s'", vm ? "VM" : "Sandbox", raw);
             return same;
         }
+        GPtrArray *live = vm ? live_vm_dirs() : live_sandbox_dirs();
+        bool target_in_use = false;
+        for (guint i = 0; i < live->len; ++i)
+            if (g_strcmp0(target, static_cast<const char *>(
+                    g_ptr_array_index(live, i))) == 0) {
+                target_in_use = true;
+                break;
+            }
+        g_ptr_array_unref(live);
+        if (target_in_use)
+            return "Cannot replace a saved workspace that is open in another pane";
         if (g_file_test(target, G_FILE_TEST_EXISTS) &&
-            !pane_confirm(leaf, "Replace saved sandbox?",
-                "A saved sandbox with this name already exists; its workspace will be deleted."))
+            !pane_confirm(leaf, vm ? "Replace saved VM?" : "Replace saved sandbox?",
+                vm ? "A saved VM disk with this name already exists; its workspace will be deleted."
+                   : "A saved sandbox with this name already exists; its workspace will be deleted."))
             return "Canceled";
         if (g_file_test(target, G_FILE_TEST_EXISTS)) {
             g_autofree gchar *rm = g_strdup_printf("/bin/rm -rf -- %s", g_shell_quote(target));
@@ -1909,18 +2190,20 @@ static const char *pane_action(GtkWidget *leaf, char op)
         sandbox_conf_set(target, "name", raw);
         sandbox_conf_set(target, "saved", "1");
         gui_log("sandbox saved: %s -> %s", dir, target);
-        g_object_set_data_full(G_OBJECT(leaf), "sandbox-dir", g_strdup(target), g_free);
-        g_object_set_data(G_OBJECT(leaf), "sandbox-kept", GINT_TO_POINTER(1));
-        g_autofree gchar *base2 = g_strdup_printf("terminal9 · sandbox · %s", target);
+        g_object_set_data_full(G_OBJECT(leaf), dir_key, g_strdup(target), g_free);
+        g_object_set_data(G_OBJECT(leaf), kept_key, GINT_TO_POINTER(1));
+        g_autofree gchar *base2 = g_strdup_printf("terminal9 · %s · %s",
+                                                  vm ? "VM" : "sandbox", target);
         g_object_set_data_full(G_OBJECT(leaf), "title-base", g_strdup(base2), g_free);
         bool priv = g_object_get_data(G_OBJECT(leaf), "private") != nullptr;
         g_autofree gchar *text = g_strdup_printf("%s%s", base2, priv ? " · private" : "");
         gtk_label_set_text(GTK_LABEL(g_object_get_data(G_OBJECT(leaf), "title-label")), text);
         static char msg[512];
-        g_snprintf(msg, sizeof msg, "Sandbox saved as '%s'", raw);
+        g_snprintf(msg, sizeof msg, "%s saved as '%s'", vm ? "VM" : "Sandbox", raw);
         return msg;
     }
-    if (op == 'O') {
+    if (op == 'O' || op == 'Q') {
+        bool vm = op == 'Q' || mode == PANE_VM;
         if (mode == PANE_SANDBOX) {
             const char *dir = static_cast<const char *>(
                 g_object_get_data(G_OBJECT(leaf), "sandbox-dir"));
@@ -1928,24 +2211,32 @@ static const char *pane_action(GtkWidget *leaf, char op)
                 !pane_confirm(leaf, "Replace this unsaved sandbox?",
                     "Its workspace will be deleted. Run 9save first to keep it."))
                 return "Canceled";
+        } else if (mode == PANE_VM) {
+            const char *dir = static_cast<const char *>(
+                g_object_get_data(G_OBJECT(leaf), "vm-dir"));
+            if (dir && !g_object_get_data(G_OBJECT(leaf), "vm-kept") &&
+                !pane_confirm(leaf, "Replace this unsaved VM?",
+                    "Its qcow2 disk will be deleted. Run 9save first to keep it."))
+                return "Canceled";
         }
         GtkWidget *combo = gtk_combo_box_text_new();
-        GPtrArray *live = live_sandbox_dirs();
-        GPtrArray *paths = saved_sandbox_list(combo, live);
+        GPtrArray *live = vm ? live_vm_dirs() : live_sandbox_dirs();
+        GPtrArray *paths = vm ? saved_vm_list(combo, live)
+                              : saved_sandbox_list(combo, live);
         g_ptr_array_unref(live);
         if (paths->len == 0) {
             g_ptr_array_unref(paths);
             g_object_unref(combo);
-            return "No saved sandboxes";
+            return vm ? "No saved VM disks" : "No saved sandboxes";
         }
-        GtkWidget *dlg = gtk_dialog_new_with_buttons("Open sandbox",
+        GtkWidget *dlg = gtk_dialog_new_with_buttons(vm ? "Open saved VM" : "Open sandbox",
             GTK_WINDOW(gtk_widget_get_toplevel(leaf)),
             GtkDialogFlags(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
             "_Cancel", GTK_RESPONSE_CANCEL, "_Open", GTK_RESPONSE_OK, nullptr);
         gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_OK);
         GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
         gtk_container_set_border_width(GTK_CONTAINER(content), 12);
-        GtkWidget *lbl = gtk_label_new("Open a saved sandbox:");
+        GtkWidget *lbl = gtk_label_new(vm ? "Open a saved VM disk:" : "Open a saved sandbox:");
         gtk_widget_set_halign(lbl, GTK_ALIGN_START);
         gtk_box_pack_start(GTK_BOX(content), lbl, FALSE, FALSE, 4);
         gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 0);
@@ -1960,8 +2251,12 @@ static const char *pane_action(GtkWidget *leaf, char op)
         g_object_unref(combo);
         if (!chosen)
             return "Open canceled";
+        if (!vm) {
+            if (const char *error = verify_session_password(leaf, "9sandbox"))
+                return error;
+        }
         g_autofree gchar *pname = sandbox_conf_get(chosen, "name");
-        GtkWidget *next = make_leaf(PANE_SANDBOX, chosen);
+        GtkWidget *next = make_leaf(vm ? PANE_VM : PANE_SANDBOX, chosen);
         g_autofree gchar *priv = sandbox_conf_get(chosen, "private");
         if (g_strcmp0(priv, "on") == 0)
             apply_private(next, true);
@@ -1972,32 +2267,36 @@ static const char *pane_action(GtkWidget *leaf, char op)
         g_object_set_data(G_OBJECT(leaf), "closing", GINT_TO_POINTER(1));
         gtk_widget_destroy(leaf);
         gtk_widget_grab_focus(leaf_term(next));
-        gui_log("sandbox opened: %s", chosen);
+        gui_log("%s opened: %s", vm ? "VM" : "sandbox", chosen);
         static char msg[512];
-        g_snprintf(msg, sizeof msg, "Sandbox '%s' opened", pname ? pname : chosen);
+        g_snprintf(msg, sizeof msg, "%s '%s' opened", vm ? "VM" : "Sandbox",
+                   pname ? pname : chosen);
         return msg;
     }
-    if (op == 'D') {
+    if (op == 'D' || op == 'X') {
+        bool vm = op == 'X' || mode == PANE_VM;
         // Delete a saved sandbox workspace. Every live sandbox workspace —
         // in this pane and all others — is excluded: deleting a
         // bind-mounted directory would silently empty a running sandbox.
         GtkWidget *combo = gtk_combo_box_text_new();
-        GPtrArray *live = live_sandbox_dirs();
-        GPtrArray *paths = saved_sandbox_list(combo, live);
+        GPtrArray *live = vm ? live_vm_dirs() : live_sandbox_dirs();
+        GPtrArray *paths = vm ? saved_vm_list(combo, live)
+                              : saved_sandbox_list(combo, live);
         g_ptr_array_unref(live);
         if (paths->len == 0) {
             g_ptr_array_unref(paths);
             g_object_unref(combo);
-            return "No saved sandboxes";
+            return vm ? "No saved VM disks" : "No saved sandboxes";
         }
-        GtkWidget *dlg = gtk_dialog_new_with_buttons("Delete saved sandbox",
+        GtkWidget *dlg = gtk_dialog_new_with_buttons(vm ? "Delete saved VM" : "Delete saved sandbox",
             GTK_WINDOW(gtk_widget_get_toplevel(leaf)),
             GtkDialogFlags(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
             "_Cancel", GTK_RESPONSE_CANCEL, "_Delete", GTK_RESPONSE_OK, nullptr);
         gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_CANCEL);
         GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
         gtk_container_set_border_width(GTK_CONTAINER(content), 12);
-        GtkWidget *lbl = gtk_label_new("Permanently delete a saved sandbox:");
+        GtkWidget *lbl = gtk_label_new(vm ? "Permanently delete a saved VM disk:"
+                                          : "Permanently delete a saved sandbox:");
         gtk_widget_set_halign(lbl, GTK_ALIGN_START);
         gtk_box_pack_start(GTK_BOX(content), lbl, FALSE, FALSE, 4);
         gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 0);
@@ -2016,13 +2315,13 @@ static const char *pane_action(GtkWidget *leaf, char op)
         g_autofree gchar *detail = g_strdup_printf(
             "'%s' and everything in it will be permanently deleted.",
             pname ? pname : chosen);
-        if (!pane_confirm(leaf, "Delete saved sandbox?", detail))
+        if (!pane_confirm(leaf, vm ? "Delete saved VM?" : "Delete saved sandbox?", detail))
             return "Delete canceled";
-        gui_log("sandbox delete: rm -rf %s", chosen);
+        gui_log("%s delete: rm -rf %s", vm ? "VM" : "sandbox", chosen);
         g_autofree gchar *cmd = g_strdup_printf("/bin/rm -rf -- %s", g_shell_quote(chosen));
         g_spawn_command_line_async(cmd, nullptr);
         static char msg[512];
-        g_snprintf(msg, sizeof msg, "Sandbox '%s' deleted",
+        g_snprintf(msg, sizeof msg, "%s '%s' deleted", vm ? "VM" : "Sandbox",
                    pname ? pname : chosen);
         return msg;
     }
@@ -2472,7 +2771,7 @@ static void about_dialog()
 {
     gtk_show_about_dialog(GTK_WINDOW(app.window),
                           "program-name", "terminal9",
-                          "version", "2.8.1",
+                          "version", "2.8.3",
                           "comments", "A VTE-based terminal emulator",
                           nullptr);
 }
@@ -2797,6 +3096,7 @@ int main(int argc, char **argv)
     const char *ready_file = g_getenv("TERMINAL9_RAM_READY_FILE");
     if (ready_file && *ready_file)
         g_file_set_contents(ready_file, "ready\n", -1, nullptr);
+    start_vm_image_prefetch();
     gtk_main();
     return 0;
 }

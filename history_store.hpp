@@ -44,17 +44,40 @@ inline std::string lower_copy(const std::string &s) {
     return out;
 }
 inline bool looks_secret(const std::string &entry) {
-    static const std::regex assign(
-        R"((^|[^A-Za-z0-9_])(api[_-]?key|api[_-]?token|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|secret|private[_-]?key|authorization)\s*[:=]\s*['"]?[A-Za-z0-9+/_=-]{12,})",
+    // These patterns reduce common leaks; they cannot identify arbitrary opaque values.
+    static const std::regex assignment(
+        R"((^|[^A-Za-z0-9_])([A-Za-z0-9_]*(api[_-]?key|api[_-]?token|access[_-]?(key|token)([_-]?id)?|refresh[_-]?token|auth[_-]?(key|token)|client[_-]?secret|secret[_-]?(access[_-]?key|key|token)?|private[_-]?(key|token)|password|passwd|passphrase|authorization|proxy[_-]?authorization|credentials?|cookie|session[_-]?(token|id|key)|csrf[_-]?token|xsrf[_-]?token|personal[_-]?access[_-]?token|token|pat|bearer|jwt)([_-]?(id|base|value|file|path|b64|base64|hash))?["']?\s*[:=]\s*(['"][^'"]+['"]|[^\s,;]+)))",
         std::regex::icase);
-    static const std::regex arg(
-        R"((--?(password|passwd|token|api[_-]?key|secret|authorization)\s+[^\s]{8,}))",
+    static const std::regex secret_arg(
+        R"((--?(password|passwd|passphrase|token|api[_-]?(key|token)|access[_-]?(key|token)([_-]?id)?|secret[_-]?(access[_-]?key|string|key|token)?|refresh[_-]?token|session[_-]?token|auth[_-]?token|client[_-]?secret|authorization|credential|bearer|private[_-]?key|cookie)\s+('[^']+'|"[^"]+"|[^\s;]+)))",
+        std::regex::icase);
+    static const std::regex password_tool_arg(
+        R"(((sshpass\s+-p\s+('[^']+'|"[^"]+"|[^\s;]+))|(mysql|mariadb)\b[^\n;]*\s-p[^\s;]+))",
+        std::regex::icase);
+    static const std::regex user_password_arg(
+        R"(((--user(name)?|-u)\s+[^:\s]+:[^\s;]+))",
+        std::regex::icase);
+    static const std::regex url_credentials(
+        R"(([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@))",
+        std::regex::icase);
+    static const std::regex auth_header(
+        R"(((proxy-)?authorization\s*:\s*(bearer|basic)\s+[A-Za-z0-9._~+/-]+))",
+        std::regex::icase);
+    static const std::regex known_token(
+        R"((\b(gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{30,}|ya29\.[A-Za-z0-9_-]{20,}|(sk|rk)_(live|test)_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9-]{24,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b))",
         std::regex::icase);
     std::string lower = lower_copy(entry);
-    if (lower.find("authorization: bearer ") != std::string::npos) return true;
-    if (lower.find("-----begin ") != std::string::npos && lower.find(" private key-----") != std::string::npos)
+    if (lower.find("-----begin ") != std::string::npos &&
+        (lower.find(" private key-----") != std::string::npos ||
+         lower.find(" private key block-----") != std::string::npos))
         return true;
-    return std::regex_search(entry, assign) || std::regex_search(entry, arg);
+    return std::regex_search(entry, assignment) ||
+           std::regex_search(entry, secret_arg) ||
+           std::regex_search(entry, password_tool_arg) ||
+           std::regex_search(entry, user_password_arg) ||
+           std::regex_search(entry, url_credentials) ||
+           std::regex_search(entry, auth_header) ||
+           std::regex_search(entry, known_token);
 }
 inline void write_all(int fd, const std::string &s) {
     for (size_t p = 0; p < s.size();) {

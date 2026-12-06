@@ -17,7 +17,7 @@ shell/blesh/ble.sh: $(BLSH_ARCHIVE) $(BLSH_PATCH)
 	touch $@
 
 install: terminal9
-	for name in 9private 9clear 9sandbox 9netns 9sandbox-net 9save 9open 9delete; do install -Dm755 network/pane-command "$(DESTDIR)$(PREFIX)/bin/$$name"; done
+	for name in 9private 9clear 9sandbox 9vm 9vmopen 9vmdelete 9netns 9sandbox-net 9save 9open 9delete; do install -Dm755 network/pane-command "$(DESTDIR)$(PREFIX)/bin/$$name"; done
 	install -Dm755 shell/9ram "$(DESTDIR)$(PREFIX)/bin/9ram"
 	install -Dm755 shell/9paste "$(DESTDIR)$(PREFIX)/bin/9paste"
 	install -Dm755 shell/9gui "$(DESTDIR)$(PREFIX)/bin/9gui"
@@ -28,11 +28,19 @@ install: terminal9
 	install -Dm755 shell/9signed-status "$(DESTDIR)$(PREFIX)/bin/9signed-status"
 	install -Dm755 terminal9 "$(DESTDIR)$(PREFIX)/bin/terminal9"
 	install -Dm644 shell/terminal9.bashrc "$(DESTDIR)$(PREFIX)/share/terminal9/terminal9.bashrc"
+	install -Dm644 shell/terminal9-plugins.bash "$(DESTDIR)$(PREFIX)/share/terminal9/terminal9-plugins.bash"
 	install -Dm644 shell/history.bash "$(DESTDIR)$(PREFIX)/share/terminal9/history.bash"
 	install -Dm644 shell/terminal9_shell_logo.png "$(DESTDIR)$(PREFIX)/share/terminal9/terminal9_shell_logo.png"
+	install -d "$(DESTDIR)$(PREFIX)/share/terminal9/plugins"
+	install -m644 plugins/*.bash plugins/README.md "$(DESTDIR)$(PREFIX)/share/terminal9/plugins/"
 	install -Dm755 network/history-helper "$(DESTDIR)/usr/libexec/terminal9-network/history-helper"
 	install -Dm755 network/ram-session.py "$(DESTDIR)/usr/libexec/terminal9-network/ram-session"
 	install -Dm755 network/ram-root.py "$(DESTDIR)/usr/libexec/terminal9-network/ram-root"
+	install -Dm755 network/vm-session.py "$(DESTDIR)/usr/libexec/terminal9-network/vm-session"
+	install -Dm755 network/vm-key-helper.py "$(DESTDIR)/usr/libexec/terminal9-network/vm-key-helper"
+	install -Dm755 network/vm-state-crypt.py "$(DESTDIR)/usr/libexec/terminal9-network/vm-state-crypt"
+	install -Dm755 network/session-auth.py "$(DESTDIR)/usr/libexec/terminal9-network/session-auth"
+	install -Dm755 network/askpass.py "$(DESTDIR)/usr/libexec/terminal9-network/askpass"
 	cd "$(DESTDIR)/usr/libexec/terminal9-network" && /usr/bin/sha256sum history-helper > manifest.sha256 && chmod 0644 manifest.sha256
 	cp -R shell/blesh "$(DESTDIR)$(PREFIX)/share/terminal9/"
 	mkdir -p examples/sandbox/share examples/sandbox/opt examples/sandbox/srv examples/sandbox/usr-local
@@ -59,9 +67,12 @@ tests/selection: tests/selection.cpp terminal9.cpp history_crypto.hpp history_st
 
 test: tests/selection terminal9
 	./tests/selection
+	/usr/bin/python3 tests/plugins.py
 	/usr/bin/python3 tests/history.py
 	/usr/bin/python3 tests/ram_session.py
 	/usr/bin/python3 tests/network_broker_trust.py
+	/usr/bin/python3 tests/vm_session.py
+	/usr/bin/python3 tests/session_auth.py
 
 clean:
 	rm -f terminal9
@@ -82,6 +93,10 @@ install-network: network/enter
 	install -m755 -o root -g root network/history-helper network/pane-command network/9install network/9apt network/terminal9-block /usr/libexec/terminal9-network/
 	install -m755 -o root -g root network/ram-session.py /usr/libexec/terminal9-network/ram-session
 	install -m755 -o root -g root network/ram-root.py /usr/libexec/terminal9-network/ram-root
+	install -m755 -o root -g root network/vm-session.py /usr/libexec/terminal9-network/vm-session
+	install -m755 -o root -g root network/vm-key-helper.py /usr/libexec/terminal9-network/vm-key-helper
+	install -m755 -o root -g root network/vm-state-crypt.py /usr/libexec/terminal9-network/vm-state-crypt
+	install -m755 -o root -g root network/session-auth.py /usr/libexec/terminal9-network/session-auth
 	for name in broker launch approve askpass; do install -o root -g root -m755 network/$$name.py /usr/libexec/terminal9-network/$$name; done
 	install -o root -g root -m644 network/policy.py /usr/libexec/terminal9-network/
 	cd /usr/libexec/terminal9-network && /usr/bin/sha256sum history-helper > manifest.sha256 && chmod 0644 manifest.sha256

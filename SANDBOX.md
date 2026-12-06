@@ -3,8 +3,9 @@
 `9sandbox` replaces the current pane — not the whole window — with a shell
 running inside a bubblewrap sandbox: private user, PID, mount, UTS, IPC and
 (cgroup-try) namespaces, a stripped environment, and no inherited desktop
-state. Run it again from the **Terminal** menu ("Replace with Sandbox") or
-type `9sandbox` in a pane and confirm.
+state. After confirmation, Terminal9 verifies the password required by the
+host's `sudo` policy before entering. Run it again from the **Terminal** menu
+("Replace with Sandbox") or type `9sandbox` in a pane and confirm.
 
 The previous shell and its screen are closed. Processes already running
 elsewhere are **not** retroactively sandboxed. Type `exit` (or press Ctrl+D)

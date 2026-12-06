@@ -274,6 +274,9 @@ def exec_ram_shell(args):
 def cgroup_payload(start, ram_mode=False):
     return (b"R" if ram_mode else b"L") + struct.pack("<Q", start)
 
+def vm_payload(start):
+    return b"V" + struct.pack("<Q", start)
+
 
 def run():
     try:
@@ -283,9 +286,10 @@ def run():
     flag = sys.argv[1:2]
     sandbox = flag == ["--sandbox"]
     netns = flag == ["--netns"]
+    vm_mode = flag == ["--vm"]
     isolated = sandbox or netns
-    ram_mode = os.environ.get("TERMINAL9_RAM_SESSION") == "1" and not isolated
-    log(f"starting pane launch mode={'sandbox' if sandbox else 'netns' if netns else 'cgroup'} args={sys.argv[1:]!r}")
+    ram_mode = os.environ.get("TERMINAL9_RAM_SESSION") == "1" and not (isolated or vm_mode)
+    log(f"starting pane launch mode={'sandbox' if sandbox else 'netns' if netns else 'vm' if vm_mode else 'ram' if ram_mode else 'cgroup'} args={sys.argv[1:]!r}")
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     sock.settimeout(10)
     try:
@@ -304,6 +308,11 @@ def run():
         payload = b"S"
     elif netns:
         payload = b"I"
+    elif vm_mode:
+        start = proc_starttime()
+        if start is None:
+            raise RuntimeError("cannot determine the VM process identity for cgroup placement")
+        payload = vm_payload(start)
     else:
         start = proc_starttime()
         if start is None:
@@ -321,7 +330,9 @@ def run():
         raise RuntimeError("sandbox is not supported by the installed broker; reinstall the Terminal9 network helpers")
     if netns and reply.get("netns") is not True:
         raise RuntimeError("network namespaces are not supported by the installed broker; reinstall the Terminal9 network helpers")
-    log(f"broker accepted pane={pane} mode={'sandbox' if sandbox else 'netns' if netns else 'ram' if ram_mode else 'cgroup'}")
+    if vm_mode and reply.get("vm") is not True:
+        raise RuntimeError("VM networking is not supported by the installed broker; reinstall the Terminal9 network helpers")
+    log(f"broker accepted pane={pane} mode={'sandbox' if sandbox else 'netns' if netns else 'vm' if vm_mode else 'ram' if ram_mode else 'cgroup'}")
     if not os.fork():
         try:
             monitor(sock, pane)
@@ -330,7 +341,7 @@ def run():
     sock.close()
     os.close(3)
     log(f"approval monitor started pane={pane}")
-    args = sys.argv[2:] if isolated else sys.argv[1:]
+    args = sys.argv[2:] if isolated or vm_mode else sys.argv[1:]
     if sandbox:
         mode = reply.get("mode")
         if not isinstance(mode, str) or not re.fullmatch(r"/run/terminal9-network/mode-[a-z0-9_-]+", mode):
@@ -368,7 +379,15 @@ def run():
         log("RAM pane network is on by default; per-pane inbound isolation remains active")
         exec_ram_shell(args)
         return
-    elif not args or not args[0].startswith("/"):
+    if vm_mode:
+        helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), "vm-session.py")
+        if not os.path.isfile(helper):
+            helper = os.path.join(LIB, "vm-session")
+        if not os.path.isfile(helper):
+            raise RuntimeError("VM session helper is missing; reinstall Terminal9")
+        log(f"exec VM pane={pane} workspace={os.environ.get('TERMINAL9_VM_DIR')}")
+        os.execv("/usr/bin/python3", ["/usr/bin/python3", "-I", helper])
+    if not args or not args[0].startswith("/"):
         raise RuntimeError(f"refusing to execute a non-absolute shell path: {args!r}")
     if isolated:
         if not os.path.exists(f"{LIB}/enter"):
@@ -453,7 +472,8 @@ def sandbox_command(mode, ui, workspace=None):
             args.extend(["--ro-bind", "/"+link, "/"+link])
     has_share = have_ws
     args.extend(["--dir", "/commands"])
-    for name in ("9private", "9clear", "9sandbox-net", "9save", "9open", "9delete"):
+    for name in ("9private", "9clear", "9sandbox-net", "9save", "9open", "9delete",
+                 "9vm", "9vmopen", "9vmdelete"):
         # The packaged helpers may live under /usr/bin instead of LIB. /usr is
         # already read-only inside the sandbox, so a missing optional bind must
         # not prevent the shell from starting.
